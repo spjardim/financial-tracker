@@ -11,7 +11,7 @@
                 </form>
                 {% if ready_count %}
                     <form method="post" action="{{ url_for('review_approve_all') }}"
-                          onsubmit='return confirm({{ ("File " ~ ready_count ~ " transaction(s) as suggested? Tips, paybacks and anything Plaid isn't sure about are left for you.")|tojson }});'>
+                          onsubmit='return confirm({{ ("File " ~ ready_count ~ " transaction(s) as suggested? Paybacks, income without a remembered source and anything Plaid isn't sure about are left for you.")|tojson }});'>
                         <button type="submit" class="add-btn">Approve {{ ready_count }} Suggested</button>
                     </form>
                 {% endif %}
@@ -24,7 +24,7 @@
             {% set s = row.suggestion %}
             {% set money_out = line.amount > 0 %}
             <form class="review-row" id="line-{{ line.id }}" method="post" action="{{ url_for('review_file', line_id=line.id) }}"
-                  data-suggested-expense="{{ s.expense_id or '' }}">
+                  data-suggested-expense="{{ s.expense_id or '' }}" data-month="{{ row.month }}" data-amount="{{ line.amount }}">
                 <div class="review-line">
                     <div>
                         <strong>{{ line.merchant_name or line.description or 'Unknown' }}</strong>
@@ -50,33 +50,21 @@
 
                     {% if money_out %}
                         <span class="review-group" data-for="expense">
-                            <input name="category" list="review-categories" placeholder="Category" required
-                                   value="{{ s.category or '' }}" aria-label="Category">
+                            <select name="category" required aria-label="Category">
+                                <option value="">Category&hellip;</option>
+                                {% for name in category_names %}
+                                    <option value="{{ name }}" {{ 'selected' if name == s.category }}>{{ name }}</option>
+                                {% endfor %}
+                            </select>
                             <input name="sub_category" list="review-subcategories" placeholder="Subcategory"
                                    value="{{ s.sub_category if s.sub_category and s.sub_category != 'Misc' else '' }}" aria-label="Subcategory">
                             <input name="place" list="review-places" placeholder="Place" value="{{ s.place or '' }}" aria-label="Place">
+                            <input name="tags" placeholder="Tags" autocomplete="off" data-tag-input aria-label="Tags (comma-separated)">
                         </span>
                     {% else %}
                         <span class="review-group" data-for="income">
                             <input name="income_source" list="review-sources" placeholder="Source" required
                                    value="{{ s.income_source or '' }}" aria-label="Income source">
-                            <select name="income_type" aria-label="Income type">
-                                {% for entry_type in income_entry_types %}
-                                    <option value="{{ entry_type }}" {{ 'selected' if entry_type == (s.income_type or 'tips') }}>{{ income_entry_type_labels[entry_type] }}</option>
-                                {% endfor %}
-                            </select>
-                            <input type="number" name="amount" step="0.01" min="0.01" value="{{ '%.2f'|format(-line.amount) }}"
-                                   title="Raise it to include cash from the same shift" aria-label="Amount">
-                            <span class="review-hours">
-                                <select name="shift" aria-label="Shift">
-                                    <option value="">Shift</option>
-                                    {% for shift in income_shifts %}
-                                        <option value="{{ shift }}">{{ shift|capitalize }}</option>
-                                    {% endfor %}
-                                </select>
-                                <input type="number" name="scheduled_hours" step="0.01" min="0" placeholder="Sched. hrs" required aria-label="Scheduled hours">
-                                <input type="number" name="extra_hours" step="0.01" min="0" placeholder="Extra hrs" aria-label="Extra hours">
-                            </span>
                         </span>
                         <span class="review-group" data-for="payback">
                             <input class="payback-filter" placeholder="Search expenses" aria-label="Search expenses">
@@ -91,6 +79,7 @@
                     {% endif %}
                     <button type="submit">File</button>
                 </div>
+                {% if money_out %}<div class="review-budget" aria-live="polite"></div>{% endif %}
             </form>
         {% else %}
             <p class="empty-state">All caught up. New bank activity shows up here after each sync.</p>
@@ -120,9 +109,6 @@
         </div>
     {% endif %}
 
-    <datalist id="review-categories">
-        {% for name in category_names %}<option value="{{ name }}"></option>{% endfor %}
-    </datalist>
     <datalist id="review-subcategories"></datalist>
     <datalist id="review-places">
         {% for name in place_names %}<option value="{{ name }}"></option>{% endfor %}
@@ -135,18 +121,37 @@
 <script>
     const SUBCATEGORIES = {{ subcategories_by_category|tojson }};
     const EXPENSE_CHOICES = {{ expense_choices|tojson }};
+    const BUDGETS = {{ budget_months|tojson }};
+    const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+    // Where filing this line would leave its category's budget, for the line's own month.
+    function showBudget(form) {
+        const hint = form.querySelector('.review-budget');
+        if (!hint) return;
+        const action = form.querySelector('[name="action"]').value;
+        const category = form.querySelector('[name="category"]').value;
+        const budget = (BUDGETS[form.dataset.month] || {})[category];
+        if (action !== 'expense' || !budget) {
+            hint.hidden = true;
+            return;
+        }
+        const after = budget.spent + parseFloat(form.dataset.amount);
+        const [year, month] = form.dataset.month.split('-').map(Number);
+        const period = budget.period === 'year'
+            ? year + ' so far'
+            : new Date(year, month - 1, 1).toLocaleString('en-US', { month: 'long' });
+        const over = after > budget.budget + 0.005;
+        hint.textContent = category + ' budget (' + period + '): ' + money.format(budget.spent) + ' \u2192 '
+            + money.format(after) + ' of ' + money.format(budget.budget)
+            + (over ? '  \u25B2 over by ' + money.format(after - budget.budget) : '  \u00B7 ' + money.format(budget.budget - after) + ' left');
+        hint.classList.toggle('over', over);
+        hint.hidden = false;
+    }
 
     // Inputs in hidden groups are disabled so they're neither submitted nor validated.
     function setGroupEnabled(group, enabled) {
         group.hidden = !enabled;
         group.querySelectorAll('input, select').forEach((el) => { el.disabled = !enabled; });
-    }
-
-    function syncHours(form) {
-        const hours = form.querySelector('.review-hours');
-        if (!hours) return;
-        const type = form.querySelector('[name="income_type"]');
-        setGroupEnabled(hours, !type.disabled && type.value === 'tips');
     }
 
     function fillPaybackChoices(form) {
@@ -173,14 +178,14 @@
         const action = form.querySelector('[name="action"]');
         const sync = () => {
             form.querySelectorAll('.review-group').forEach((group) => setGroupEnabled(group, group.dataset.for === action.value));
-            syncHours(form);
             if (action.value === 'payback') fillPaybackChoices(form);
         };
-        action.addEventListener('change', sync);
-        form.querySelector('[name="income_type"]')?.addEventListener('change', () => syncHours(form));
+        action.addEventListener('change', () => { sync(); showBudget(form); });
+        form.querySelector('[name="category"]')?.addEventListener('change', () => showBudget(form));
         form.querySelector('.payback-filter')?.addEventListener('input', () => fillPaybackChoices(form));
         form.querySelector('[name="sub_category"]')?.addEventListener('focus', () => fillSubcategories(form));
         sync();
+        showBudget(form);
     });
 </script>
 {% endblock %}

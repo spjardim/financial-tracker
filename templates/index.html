@@ -4,21 +4,29 @@
     <div class="yearly-pnl">
         <div class="yearly-pnl-header">
             <div class="period-nav">
-                {% if view == 'monthly' %}
-                    <button type="button" class="period-nav-btn" title="Previous year"
-                            onclick="window.location.href='{{ url_for('index', view=view, year=prev_year) }}'">&lsaquo;</button>
+                {% if prev_url %}
+                    <a class="period-nav-btn" title="Previous {{ view }}" href="{{ prev_url }}">&lsaquo;</a>
                 {% endif %}
-                <h1>{{ period_label }} Overview</h1>
-                {% if view == 'monthly' %}
-                    <button type="button" class="period-nav-btn" title="Next year" {% if not can_go_next %}disabled{% endif %}
-                            onclick="window.location.href='{{ url_for('index', view=view, year=next_year) }}'">&rsaquo;</button>
+                <h1>{{ period_label }}</h1>
+                {% if prev_url %}
+                    {% if next_url %}
+                        <a class="period-nav-btn" title="Next {{ view }}" href="{{ next_url }}">&rsaquo;</a>
+                    {% else %}
+                        <span class="period-nav-btn disabled" aria-hidden="true">&rsaquo;</span>
+                    {% endif %}
                 {% endif %}
             </div>
-            <div class="view-toggle" role="group" aria-label="Chart columns">
-                <a class="view-toggle-btn {{ 'active' if view == 'monthly' else '' }}"
-                   href="{{ url_for('index', view='monthly', year=view_year) }}" title="A column per month, for {{ view_year }}">Monthly</a>
-                <a class="view-toggle-btn {{ 'active' if view == 'yearly' else '' }}"
-                   href="{{ url_for('index', view='yearly') }}" title="A column per year, all-time">Yearly</a>
+            <div class="view-toggle" role="group" aria-label="Period">
+                <a class="view-toggle-btn {{ 'active' if view == 'month' else '' }}"
+                   href="{{ url_for('index', view='month', month=month_value) }}" title="One month, with budgets">Month</a>
+                <a class="view-toggle-btn {{ 'active' if view == 'year' else '' }}"
+                   href="{{ url_for('index', view='year', year=view_year) }}" title="{{ view_year }}, month by month">Year</a>
+                <a class="view-toggle-btn {{ 'active' if view == 'all' else '' }}"
+                   href="{{ url_for('index', view='all') }}" title="Every year">All time</a>
+            </div>
+            <div class="quick-add">
+                <button type="button" class="add-btn" onclick="openAddExpense()" title="Cash, or anything your bank doesn't sync">+ Expense</button>
+                <button type="button" class="add-btn" onclick="openAddIncome()" title="Cash, or anything your bank doesn't sync">+ Income</button>
             </div>
             <div class="chart-legend">
                 <span class="legend-item"><span class="legend-swatch swatch-income"></span>Income</span>
@@ -35,14 +43,14 @@
             </div>
             <div class="chart-bars">
                 {% for p in chart_periods %}
-                    <div class="month-group">
+                    <div class="month-group{{ ' selected' if p.selected else '' }}">
                         <div class="bar-pair">
                             <div class="bar bar-income" style="height: {{ p.income_height }}px;"
                                  tabindex="0" data-tooltip="{{ p.name }} Income: ${{ '{:,.2f}'.format(p.income) }}"></div>
                             <div class="bar bar-expense" style="height: {{ p.expense_height }}px;"
                                  tabindex="0" data-tooltip="{{ p.name }} Expenses: ${{ '{:,.2f}'.format(p.expenses) }}"></div>
                         </div>
-                        <span class="month-label">{{ p.name }}</span>
+                        <a class="month-label" href="{{ p.url }}" title="Open {{ p.name }}">{{ p.name }}</a>
                     </div>
                 {% endfor %}
             </div>
@@ -51,15 +59,15 @@
             <summary>View as table</summary>
             <table class="chart-table">
                 <thead>
-                    <tr><th>{{ 'Year' if view == 'yearly' else 'Month' }}</th><th>Income</th><th>Expenses</th><th>Net</th></tr>
+                    <tr><th>{{ 'Year' if view == 'all' else 'Month' }}</th><th>Income</th><th>Expenses</th><th>Net</th></tr>
                 </thead>
                 <tbody>
                     {% for p in chart_periods %}
                         <tr>
-                            <td>{{ p.name }}</td>
+                            <td><a href="{{ p.url }}">{{ p.name }}</a></td>
                             <td>${{ '{:,.2f}'.format(p.income) }}</td>
                             <td>${{ '{:,.2f}'.format(p.expenses) }}</td>
-                            <td class="{{ 'positive' if p.net >= 0 else 'negative' }}">${{ '{:,.2f}'.format(p.net) }}</td>
+                            <td class="{{ 'positive' if p.net >= 0 else 'negative' }}">{{ p.net|money }}</td>
                         </tr>
                     {% endfor %}
                 </tbody>
@@ -70,220 +78,357 @@
     <div class="card kpi-row" style="margin-top: 20px;">
         <div class="stat-tile">
             <div class="stat-label">Income</div>
-            <div class="stat-value positive">${{ '{:,.2f}'.format(total_income) }}</div>
+            <div class="stat-value positive">{{ total_income|money }}</div>
             {% if income_delta_pct is not none %}
                 <div class="stat-delta {{ 'positive' if income_delta_pct >= 0 else 'negative' }}">
-                    {{ '+' if income_delta_pct >= 0 else '' }}{{ '%.0f'|format(income_delta_pct) }}% vs {{ view_year - 1 }}
+                    {{ '+' if income_delta_pct >= 0 else '' }}{{ '%.0f'|format(income_delta_pct) }}% {{ compare_label }}
                 </div>
             {% endif %}
         </div>
         <div class="stat-tile">
             <div class="stat-label">Expenses</div>
-            <div class="stat-value negative">${{ '{:,.2f}'.format(total_expenses) }}</div>
+            <div class="stat-value negative">{{ total_expenses|money }}</div>
             {% if expense_delta_pct is not none %}
                 <div class="stat-delta {{ 'negative' if expense_delta_pct >= 0 else 'positive' }}">
-                    {{ '+' if expense_delta_pct >= 0 else '' }}{{ '%.0f'|format(expense_delta_pct) }}% vs {{ view_year - 1 }}
+                    {{ '+' if expense_delta_pct >= 0 else '' }}{{ '%.0f'|format(expense_delta_pct) }}% {{ compare_label }}
                 </div>
             {% endif %}
         </div>
         <div class="stat-tile">
             <div class="stat-label">Net Savings</div>
-            <div class="stat-value {{ 'positive' if net_savings >= 0 else 'negative' }}">${{ '{:,.2f}'.format(net_savings) }}</div>
+            <div class="stat-value {{ 'positive' if net_savings >= 0 else 'negative' }}">{{ net_savings|money }}</div>
             {% if savings_rate is not none %}
                 <div class="stat-delta">{{ '%.0f'|format(savings_rate) }}% of income</div>
             {% endif %}
         </div>
-        {% if avg_hourly_rate is not none %}
-            <div class="stat-tile">
-                <div class="stat-label">Avg Hourly (Tips)</div>
-                <div class="stat-value">${{ '%.2f'|format(avg_hourly_rate) }}/hr</div>
-            </div>
-        {% endif %}
     </div>
 
-    <div class="card net-worth-card" style="margin-top: 20px;">
-        <div class="net-worth-header">
-            <h2>Net Worth</h2>
-            <div class="net-worth-actions">
-                {% if plaid_status and plaid_status['items'] %}
-                    <form method="post" action="{{ url_for('plaid_sync_now') }}">
-                        <button type="submit" {% if plaid_status.running %}disabled title="A sync is running"{% endif %}>Sync Banks</button>
-                    </form>
-                {% endif %}
-                <button type="button" class="add-btn" onclick="document.getElementById('update-balances-form').showModal()">Update Balances</button>
-                {% if balance_history %}
-                    <button type="button" onclick="document.getElementById('balance-history').showModal()">Edit History</button>
-                {% endif %}
-                <button type="button" class="icon-btn" title="Manage accounts" onclick="document.getElementById('manage-accounts').showModal()">&#9881;</button>
-            </div>
+    {% macro budget_meter(row, label=None) %}
+        {% set name = label or row.name %}
+        {% set tip = name ~ ': ' ~ (row.spent|money) ~ ' of ' ~ (row.budget|money) ~ ' (' ~ ('%.0f'|format(row.pct)) ~ '%)' %}
+        <div class="budget-meter budget-{{ row.status }}" role="img" tabindex="0" aria-label="{{ tip }}" data-tooltip="{{ tip }}">
+            <div class="budget-meter-fill" style="width: {{ row.fill_pct }}%;"></div>
+            {% if row.pace_pct is not none %}<div class="budget-pace" style="left: {{ row.pace_pct }}%;"></div>{% endif %}
         </div>
-        {% if plaid_status %}
-            <ul class="bank-sync-status">
-                {% for bank in plaid_status['items'] %}
-                    <li class="{{ 'bank-sync-error' if bank.error else '' }}">
-                        <strong>{{ bank.institution or bank.label }}</strong>
-                        {% if bank.error %}
-                            &middot; {{ bank.error }}
-                        {% elif bank.last_synced_at %}
-                            &middot; synced {{ bank.last_synced_at.strftime('%b %-d, %H:%M') }} UTC{% if bank.waiting_for_data %} &middot; waiting for Plaid's first transaction download{% endif %}
-                        {% else %}
-                            &middot; not synced yet
-                        {% endif %}
-                    </li>
-                    {% if bank.unshared_accounts %}
-                        <li class="bank-sync-error">
-                            {{ bank.institution or bank.label }} no longer shares {{ bank.unshared_accounts|join(', ') }}
-                            &middot; its last balance still counts toward net worth. If it's closed, delete it under
-                            Manage Accounts (&#9881;); to share it again, run <code>python plaid_link.py update {{ bank.label }}</code>
-                        </li>
-                    {% endif %}
-                {% else %}
-                    <li>No banks linked yet. Run <code>python plaid_link.py add</code> to connect one.</li>
+    {% endmacro %}
+
+    {% macro budget_status(row) %}
+        {% if row.status == 'over' %}
+            <div class="budget-status budget-status-over"><span aria-hidden="true">&#9650;</span> Over by {{ (-row.left)|money }}</div>
+        {% elif row.status == 'warn' %}
+            <div class="budget-status budget-status-warn"><span aria-hidden="true">!</span> {{ row.left|money }} left</div>
+        {% else %}
+            <div class="budget-status">{{ row.left|money }} left</div>
+        {% endif %}
+    {% endmacro %}
+
+    {% macro budget_context(row, yearly=False) %}
+        <div class="entry-meta">
+            {% if yearly %}
+                {{ budget.month_name }} {{ row.month_spent|money(0) }}
+            {% else %}
+                Last month {{ row.last_month|money(0) }}{% if row.avg is not none and budget.history_months > 1 %} &middot; {{ budget.history_months }}-mo avg {{ row.avg|money(0) }}{% endif %}
+            {% endif %}
+        </div>
+    {% endmacro %}
+
+    {% macro has_subs(row) %}{{ 'y' if row.subcategories|length > 1 or (row.subcategories and row.subcategories[0].name != 'Misc') else '' }}{% endmacro %}
+
+    {% macro budget_subcategories(row, index) %}
+        {% if has_subs(row) %}
+            <ul class="budget-subs" id="budget-subs-{{ index }}" hidden>
+                {% for sub in row.subcategories %}
+                    <li><span>{{ sub.name }}</span><span>{{ sub.spent|money }}</span></li>
                 {% endfor %}
-                {% if plaid_status.running %}<li>Sync in progress&hellip;</li>{% endif %}
             </ul>
         {% endif %}
-        {% if net_worth %}
-            <div class="kpi-row net-worth-stats">
-                <div class="stat-tile">
-                    <div class="stat-label">Net worth</div>
-                    <div class="stat-value {{ 'positive' if net_worth.current_net_worth >= 0 else 'negative' }}">{{ net_worth.current_net_worth|money }}</div>
-                    {% if net_worth_delta_pct is not none %}
-                        <div class="stat-delta {{ 'positive' if net_worth_delta_pct >= 0 else 'negative' }}">
-                            {{ '+' if net_worth_delta_pct >= 0 else '' }}{{ '%.1f'|format(net_worth_delta_pct) }}% vs previous month
-                        </div>
-                    {% endif %}
-                </div>
-                <div class="stat-tile">
-                    <div class="stat-label">Assets</div>
-                    <div class="stat-value positive">${{ '{:,.2f}'.format(net_worth.current_assets) }}</div>
-                </div>
-                {% if net_worth.has_investments %}
-                    <div class="stat-tile">
-                        <div class="stat-label">Investments</div>
-                        <div class="stat-value positive">${{ '{:,.2f}'.format(net_worth.current_investments) }}</div>
-                    </div>
-                {% endif %}
-                <div class="stat-tile">
-                    <div class="stat-label">Liabilities</div>
-                    <div class="stat-value negative">${{ '{:,.2f}'.format(net_worth.current_liabilities) }}</div>
-                </div>
-            </div>
-            <div class="chart-plot">
-                <div class="chart-gridlines">
-                    {% for tick in net_worth.axis_ticks %}
-                        <div class="gridline" style="bottom: {{ tick.bottom }}px;">
-                            <span class="gridline-label">{{ tick.value|money(0) }}</span>
-                        </div>
-                    {% endfor %}
-                    {% if net_worth.zero_bottom is not none %}
-                        <div class="gridline gridline-zero" style="bottom: {{ net_worth.zero_bottom }}px;">
-                            <span class="gridline-label">$0</span>
-                        </div>
-                    {% endif %}
-                </div>
-                <div class="line-chart">
-                    <svg viewBox="0 0 1000 {{ chart_plot_height }}" preserveAspectRatio="none" role="img" aria-label="Net worth over time">
-                        <polyline class="net-worth-line" points="{% for p in net_worth.points %}{{ p.x }},{{ p.y }} {% endfor %}"></polyline>
-                        {% for p in net_worth.points %}
-                            <circle class="net-worth-point" cx="{{ p.x }}" cy="{{ p.y }}" r="5" tabindex="0"
-                                    data-tooltip="{{ p.label }}: {{ p.value|money }}"></circle>
-                        {% endfor %}
-                    </svg>
-                </div>
-            </div>
-            <div class="line-chart-endpoints">
-                <span>{{ net_worth.first_label }}</span>
-                <span>{{ net_worth.last_label }}</span>
-            </div>
+    {% endmacro %}
+
+    {% macro budget_name(row, index) %}
+        {% if has_subs(row) %}
+            <button type="button" class="budget-name budget-expand" aria-expanded="false" aria-controls="budget-subs-{{ index }}"
+                    title="{{ budget.month_name }} by subcategory"
+                    onclick="toggleBudgetSubs(this)"><span class="drill-hint" aria-hidden="true">&rsaquo;</span>{{ row.name }}</button>
         {% else %}
-            <p class="empty-state">No balances recorded yet. Add your accounts with the gear button, then use "Update Balances" at each month-end.</p>
+            <span class="budget-name">{{ row.name }}</span>
         {% endif %}
-    </div>
+    {% endmacro %}
 
-    <dialog id="update-balances-form" class="dialog-wide">
-        <form method="post" action="{{ url_for('save_balances') }}">
-            <h2>Update Balances</h2>
-            {% if accounts_detailed %}
-                <label for="balances_month">Month:</label>
-                <input type="month" id="balances_month" name="month" value="{{ current_month_value }}" required>
-                {% for group_type, group_label in [('asset', 'Assets'), ('investment', 'Investments'), ('liability', 'Liabilities')] %}
-                    <div class="manage-group-title">{{ group_label }}</div>
-                    {% for acc in accounts_detailed if acc.account_type == group_type %}
-                        <label for="balance_{{ acc.id }}">{{ acc.name }}:{% if acc.plaid_linked %} <span class="history-type">(synced from your bank - edits to the current month get replaced)</span>{% endif %}</label>
-                        <input type="number" step="0.01" id="balance_{{ acc.id }}" name="balance_{{ acc.id }}"
-                               value="{{ acc.latest_balance if acc.latest_balance is not none else '' }}">
-                    {% else %}
-                        <p class="empty-state">None yet.</p>
-                    {% endfor %}
-                {% endfor %}
-                <br>
-                <button type="submit">Save Balances</button>
-            {% else %}
-                <p class="empty-state">Add an account first (gear button), then come back to record balances.</p>
-            {% endif %}
-            <button type="button" onclick="document.getElementById('update-balances-form').close()">Cancel</button>
-        </form>
-    </dialog>
-
-    <dialog id="balance-history" class="dialog-wide">
-        <h2>Balance History</h2>
-        <p class="empty-state">Change a number and save, clear one to remove it, or delete the whole month. To add an account to a past month, use Update Balances and pick that month.</p>
-        <div class="history-list">
-            {% for month in balance_history %}
-                <details class="history-month">
-                    <summary>{{ month.label }} <span class="history-net {{ 'positive' if month.net >= 0 else 'negative' }}">{{ month.net|money }}</span></summary>
-                    <form method="post" action="{{ url_for('update_month_balances') }}">
-                        <input type="hidden" name="month" value="{{ month.value }}">
-                        {% for entry in month.entries %}
-                            <label for="hist_{{ month.value }}_{{ entry.account_id }}">{{ entry.name }} <span class="history-type">({{ account_type_labels[entry.account_type] }})</span></label>
-                            <input type="number" step="0.01" id="hist_{{ month.value }}_{{ entry.account_id }}"
-                                   name="balance_{{ entry.account_id }}" value="{{ entry.balance }}">
-                        {% endfor %}
-                        <div class="history-actions">
-                            <button type="submit">Save</button>
-                            <button type="submit" class="btn-danger" formaction="{{ url_for('delete_month_balances') }}" formnovalidate
-                                    onclick='return confirm({{ ("Delete all balances for " ~ month.label ~ "? This changes your net worth history.")|tojson }});'>Delete month</button>
-                        </div>
-                    </form>
-                </details>
-            {% endfor %}
-        </div>
-        <button type="button" onclick="document.getElementById('balance-history').close()">Close</button>
-    </dialog>
-
-    <dialog id="manage-accounts" class="dialog-wide">
-        <h2>Manage Accounts</h2>
-        <div class="manage-list">
-            {% for acc in accounts_detailed %}
-                <div class="manage-row">
-                    <form method="post" action="{{ url_for('rename_account', account_id=acc.id) }}">
-                        <input type="text" name="name" value="{{ acc.name }}" required>
-                        <button type="submit">Rename</button>
-                    </form>
-                    <span class="manage-usage-count">{{ account_type_labels[acc.account_type] }}{% if acc.plaid_linked %}<br>synced{% endif %}</span>
-                    <form method="post" action="{{ url_for('delete_account', account_id=acc.id) }}"
-                          onsubmit='return confirm({{ ("Delete account " ~ acc.name ~ "?" ~ (" This also deletes its " ~ acc.balance_count ~ " recorded balance(s) and changes your net worth history." if acc.balance_count else "") ~ (" It will stop syncing from your bank, and its transactions will stop showing up for review." if acc.plaid_linked else ""))|tojson }});'>
-                        <button type="submit" class="btn-danger">Delete</button>
-                    </form>
+    {% if budget %}
+        <div class="card budget-card" style="margin-top: 20px;">
+            <div class="net-worth-header">
+                <div>
+                    <h2>Budget</h2>
+                    <div class="breakdown-total">
+                        {{ budget.month_label }}{% if budget.day %} &middot; day {{ budget.day }} of {{ budget.days_in_month }}{% endif %}
+                        {% if budget.per_day %} &middot; <strong class="budget-per-day">{{ budget.per_day|money }}/day</strong> left to spend through {{ budget.month_name }} {{ budget.days_in_month }}{% endif %}
+                    </div>
                 </div>
+                <div class="net-worth-actions">
+                    <button type="button" class="add-btn" onclick="document.getElementById('set-budgets').showModal()">Set Budgets</button>
+                </div>
+            </div>
+
+            {% if budget.rows %}
+                <div class="budget-list">
+                    {% if budget.rows|length > 1 %}
+                        <div class="budget-row budget-row-total">
+                            <div>
+                                <span class="budget-name">All monthly budgets</span>
+                                <div class="entry-meta">{{ budget.rows|length }} categories</div>
+                            </div>
+                            {{ budget_meter(budget.total, 'All monthly budgets') }}
+                            <div class="budget-figure">
+                                <strong>{{ budget.total.spent|money }}</strong> of {{ budget.total.budget|money }}
+                                {{ budget_status(budget.total) }}
+                            </div>
+                        </div>
+                    {% endif %}
+                    {% for row in budget.rows %}
+                        <div class="budget-row">
+                            <div>
+                                {{ budget_name(row, 'm' ~ loop.index) }}
+                                {{ budget_context(row) }}
+                            </div>
+                            {{ budget_meter(row) }}
+                            <div class="budget-figure">
+                                <strong>{{ row.spent|money }}</strong> of {{ row.budget|money }}
+                                {{ budget_status(row) }}
+                            </div>
+                            {{ budget_subcategories(row, 'm' ~ loop.index) }}
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+
+            {% if budget.yearly %}
+                <div class="manage-group-title budget-section-title">Yearly budgets &middot; January&ndash;{{ budget.month_name }} {{ budget.year }}</div>
+                <div class="budget-list">
+                    {% for row in budget.yearly %}
+                        <div class="budget-row">
+                            <div>
+                                {{ budget_name(row, 'y' ~ loop.index) }}
+                                {{ budget_context(row, yearly=True) }}
+                            </div>
+                            {{ budget_meter(row) }}
+                            <div class="budget-figure">
+                                <strong>{{ row.spent|money }}</strong> of {{ row.budget|money }}/yr
+                                {{ budget_status(row) }}
+                            </div>
+                            {{ budget_subcategories(row, 'y' ~ loop.index) }}
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endif %}
+
+            {% if budget.rows or budget.yearly %}
+                {% if budget.has_pace %}
+                    <div class="budget-legend"><span class="budget-pace-swatch" aria-hidden="true"></span> Today: how far through the month{{ ' (or year, for yearly budgets)' if budget.yearly else '' }} you are</div>
+                {% endif %}
             {% else %}
-                <p class="empty-state">No accounts yet.</p>
-            {% endfor %}
+                <p class="empty-state">No budgets yet. Use "Set Budgets" to give categories a limit &mdash; monthly, or yearly for bills that don't come every month. Budgets carry forward until you change them.</p>
+            {% endif %}
+
+            {% if budget.unbudgeted %}
+                <div class="manage-group-title budget-section-title">
+                    No budget &middot; {{ budget.unbudgeted_spent|money }}
+                </div>
+                <div class="budget-list">
+                    {% for row in budget.unbudgeted %}
+                        <div class="budget-row budget-row-unbudgeted">
+                            <div>
+                                {{ budget_name(row, 'u' ~ loop.index) }}
+                                {{ budget_context(row) }}
+                            </div>
+                            <div class="budget-figure"><strong>{{ row.spent|money }}</strong></div>
+                            {{ budget_subcategories(row, 'u' ~ loop.index) }}
+                        </div>
+                    {% endfor %}
+                </div>
+            {% endif %}
         </div>
-        <p class="empty-state">Renaming an account to another account's name merges the two - e.g. to fold an account your bank sync created into one you've been tracking by hand.</p>
-        <form method="post" action="{{ url_for('add_account') }}" class="manage-group-add">
-            <input type="text" name="name" placeholder="New account name" required>
-            <select name="account_type" required>
-                <option value="asset">Asset (bank, savings)</option>
-                <option value="investment">Investment (brokerage, 401k, crypto)</option>
-                <option value="liability">Liability (loan, credit card)</option>
-            </select>
-            <button type="submit">Add</button>
-        </form>
-        <br>
-        <button type="button" onclick="document.getElementById('manage-accounts').close()">Close</button>
-    </dialog>
+
+        <dialog id="set-budgets" class="dialog-wide">
+            <form method="post" action="{{ url_for('save_budgets') }}">
+                <h2>Budgets</h2>
+                <p class="empty-state">
+                    These apply from {{ budget.month_label }} on, carrying forward until you change them. Leave a category blank
+                    for no budget. Use <em>per year</em> for bills that don't come every month &mdash; spending is then counted from January.
+                </p>
+                <input type="hidden" name="month" value="{{ budget.month_value }}">
+                {% if budget.editor %}
+                    <div class="budget-editor">
+                        {% for item in budget.editor %}
+                            <label for="budget_{{ item.id }}">{{ item.name }}</label>
+                            <input type="number" step="0.01" min="0" id="budget_{{ item.id }}" name="budget_{{ item.id }}"
+                                   class="budget-input" placeholder="No budget" data-period-for="period_{{ item.id }}"
+                                   value="{{ '%.2f'|format(item.budget) if item.budget else '' }}">
+                            <select name="period_{{ item.id }}" id="period_{{ item.id }}" class="budget-period" aria-label="{{ item.name }} budget period">
+                                <option value="month" {{ 'selected' if item.period == 'month' }}>per month</option>
+                                <option value="year" {{ 'selected' if item.period == 'year' }}>per year</option>
+                            </select>
+                            <span class="budget-hint">
+                                {% if item.avg is not none %}{{ budget.history_months }}-mo avg {{ item.avg|money(0) }} &middot; {% endif %}{{ budget.year }} so far {{ item.year_spent|money(0) }}
+                            </span>
+                        {% endfor %}
+                    </div>
+                    <div class="budget-editor-total">Total: <strong id="budget-editor-total"></strong></div>
+                    <button type="submit">Save Budgets</button>
+                {% else %}
+                    <p class="empty-state">Add an expense category first.</p>
+                {% endif %}
+                <button type="button" onclick="document.getElementById('set-budgets').close()">Cancel</button>
+            </form>
+        </dialog>
+    {% endif %}
+
+    {% if matrix %}
+        {% macro matrix_cell(cell, name, month) %}
+            {% if month.future %}
+                <td class="num matrix-cell matrix-future"></td>
+            {% elif cell.amount|abs >= 0.005 %}
+                <td class="num matrix-cell{{ ' over' if cell.over else '' }}" style="--heat: {{ cell.heat }};" tabindex="0"
+                    data-tooltip="{{ name }} &middot; {{ month.label }}: {{ cell.amount|money }}{% if cell.note %} ({{ cell.note }}){% endif %}">
+                    {{ cell.amount|money(0) }}{% if cell.over %}<span class="over-mark"> &#9650;<span class="sr-only"> over budget</span></span>{% endif %}
+                </td>
+            {% else %}
+                <td class="num matrix-cell matrix-zero">&ndash;</td>
+            {% endif %}
+        {% endmacro %}
+        {% macro plain_cells(cells, kind='') %}
+            {% for cell in cells %}
+                {% if cell.future %}
+                    <td class="num matrix-future"></td>
+                {% elif cell.amount is none or cell.amount|abs < 0.005 %}
+                    <td class="num matrix-zero">&ndash;</td>
+                {% elif kind == 'net' %}
+                    <td class="num {{ 'positive' if cell.amount > 0 else 'negative' }}">{{ cell.amount|money(0) }}</td>
+                {% elif kind == 'rate' %}
+                    <td class="num">{{ '%.0f'|format(cell.amount) }}%</td>
+                {% else %}
+                    <td class="num">{{ cell.amount|money(0) }}</td>
+                {% endif %}
+            {% endfor %}
+        {% endmacro %}
+        {# The summary columns stay pinned to the right while the periods scroll: sums next to sums,
+           averages next to averages. #}
+        {% macro budget_cell(value, cls, tone='') %}
+            {% if matrix.has_budgets %}<td class="num {{ cls }} matrix-budget-col {{ tone }}">{{ value|money(0) if value is not none else '' }}</td>{% endif %}
+        {% endmacro %}
+        {% macro summary(total, avg, budget_total=none, budget_avg=none, kind='', strong=false, over=false) %}
+            {% if kind == 'rate' %}
+                <td class="num sum-total">{{ '%.0f'|format(total) ~ '%' if total is not none else '–' }}</td>
+                {{ budget_cell(none, 'sum-budget') }}
+                <td class="num sum-avg"></td>
+                {{ budget_cell(none, 'sum-budget-avg') }}
+            {% else %}
+                {% set tone = ('positive' if (total or 0) > 0 else 'negative') if kind == 'net' else '' %}
+                {% set avg_tone = ('positive' if (avg or 0) > 0 else 'negative') if kind == 'net' else '' %}
+                <td class="num sum-total {{ tone }}{{ ' matrix-strong' if strong else '' }}">
+                    {{ total|money(0) if total is not none else '–' }}{% if over %}<span class="over-mark"> &#9650;<span class="sr-only"> over budget</span></span>{% endif %}
+                </td>
+                {{ budget_cell(budget_total, 'sum-budget') }}
+                <td class="num sum-avg {{ avg_tone }}">{{ avg|money(0) if avg is not none else '–' }}</td>
+                {{ budget_cell(budget_avg, 'sum-budget-avg') }}
+            {% endif %}
+        {% endmacro %}
+        {% set span = matrix.columns|length + (4 if matrix.has_budgets else 2) %}
+        <div class="card" id="financials" style="margin-top: 20px;">
+            <h2>{{ matrix.title }}</h2>
+            <div class="breakdown-total">
+                What came in, what went out, and what you kept. Total and Avg/mo cover the {{ matrix.months_elapsed }} month{{ '' if matrix.months_elapsed == 1 else 's' }}
+                since your first entry{{ ' this year' if matrix.column_noun == 'month' else '' }}{% if matrix.has_budgets %}; the Budget columns beside them add up each of those months' budget as it was at the time, so a mid-year change is counted from when it happened{% endif %}.
+                Spending rows are shaded against their own busiest {{ matrix.column_noun }}; click a {{ matrix.column_noun }} to open it.
+            </div>
+            {% if matrix.rows or matrix.income_rows %}
+                <div class="matrix-scroll">
+                    <table class="chart-table matrix-table{{ ' with-budget' if matrix.has_budgets else '' }}">
+                        <thead>
+                            <tr>
+                                <th></th>
+                                {% for c in matrix.columns %}<th class="num"><a href="{{ c.url }}">{{ c.label }}</a></th>{% endfor %}
+                                <th class="num sum-total">Total</th>
+                                {% if matrix.has_budgets %}<th class="num sum-budget matrix-budget-col">Budget</th>{% endif %}
+                                <th class="num sum-avg">Avg/mo</th>
+                                {% if matrix.has_budgets %}<th class="num sum-budget-avg matrix-budget-col">Budget/mo</th>{% endif %}
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="matrix-section"><th scope="rowgroup">Income</th><td colspan="{{ span }}"></td></tr>
+                            {% for row in matrix.income_rows %}
+                                <tr>
+                                    <th scope="row">{{ row.name }}</th>
+                                    {{ plain_cells(row.cells) }}
+                                    {{ summary(row.total, row.avg, strong=true) }}
+                                </tr>
+                            {% else %}
+                                <tr class="matrix-section"><th scope="row" class="matrix-muted">No income recorded</th><td colspan="{{ span }}"></td></tr>
+                            {% endfor %}
+                            {% if matrix.income_rows|length > 1 %}
+                                <tr class="matrix-total-row">
+                                    <th scope="row">Total income</th>
+                                    {{ plain_cells(matrix.income_totals) }}
+                                    {{ summary(matrix.income_total, matrix.income_avg) }}
+                                </tr>
+                            {% endif %}
+                        </tbody>
+                        <tbody>
+                            <tr class="matrix-section"><th scope="rowgroup">Spending</th><td colspan="{{ span }}"></td></tr>
+                            {% for row in matrix.rows %}
+                                {% set parent = loop.index %}
+                                <tr>
+                                    <th scope="row">
+                                        {% if row.subrows %}
+                                            <button type="button" class="matrix-toggle" aria-expanded="false"
+                                                    onclick="toggleMatrixRows(this, {{ parent }})"><span class="drill-hint" aria-hidden="true">&rsaquo;</span>{{ row.name }}</button>
+                                        {% else %}
+                                            {{ row.name }}
+                                        {% endif %}
+                                    </th>
+                                    {% for cell in row.cells %}{{ matrix_cell(cell, row.name, matrix.columns[loop.index0]) }}{% endfor %}
+                                    {{ summary(row.total, row.avg, row.budget_total, row.budget_avg, strong=true, over=row.over) }}
+                                </tr>
+                                {% for sub in row.subrows %}
+                                    <tr class="matrix-subrow" data-matrix-parent="{{ parent }}" hidden>
+                                        <th scope="row">{{ sub.name }}</th>
+                                        {% for cell in sub.cells %}{{ matrix_cell(cell, row.name ~ ' › ' ~ sub.name, matrix.columns[loop.index0]) }}{% endfor %}
+                                        {{ summary(sub.total, sub.avg) }}
+                                    </tr>
+                                {% endfor %}
+                            {% else %}
+                                <tr class="matrix-section"><th scope="row" class="matrix-muted">No spending recorded</th><td colspan="{{ span }}"></td></tr>
+                            {% endfor %}
+                            <tr class="matrix-total-row">
+                                <th scope="row">Total spending</th>
+                                {{ plain_cells(matrix.totals) }}
+                                {{ summary(matrix.grand_total, matrix.grand_avg, matrix.budget_total if matrix.has_budgets else none, matrix.budget_avg if matrix.has_budgets else none, over=matrix.spending_over) }}
+                            </tr>
+                        </tbody>
+                        <tfoot>
+                            <tr>
+                                <th scope="row">Net saved</th>
+                                {{ plain_cells(matrix.net, 'net') }}
+                                {{ summary(matrix.net_total, matrix.net_avg, matrix.planned_net if matrix.has_budgets else none, matrix.planned_net_avg if matrix.has_budgets else none, kind='net') }}
+                            </tr>
+                            <tr class="matrix-rate-row">
+                                <th scope="row">Savings rate</th>
+                                {{ plain_cells(matrix.rates, 'rate') }}
+                                {{ summary(matrix.rate_total, none, kind='rate') }}
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+                {% if matrix.any_over %}
+                    <div class="budget-legend"><span class="over-mark" aria-hidden="true">&#9650;</span> Over budget &mdash; in a month: that month's budget (a yearly budget: the month it was passed); in Total: the Budget beside it</div>
+                {% endif %}
+                {% if matrix.has_budgets %}
+                    <div class="budget-legend">On the Net saved row, Budget is income minus budget &mdash; what you'd keep if spending matched the plan.</div>
+                {% endif %}
+            {% else %}
+                <p class="empty-state">Nothing recorded yet.</p>
+            {% endif %}
+        </div>
+    {% endif %}
 
     {% macro breakdown_body(rows, total, bar_class, aria_label, empty_text, drill_keys=[]) %}
         <div class="breakdown-chart-row">
@@ -335,7 +480,7 @@
                 <h2>Expenses by Category</h2>
                 <div class="breakdown-total">Total: ${{ '{:,.2f}'.format(total_expenses) }}{% if expense_rows %} across {{ expense_rows|length }} categor{{ 'y' if expense_rows|length == 1 else 'ies' }}{% endif %}</div>
                 {{ breakdown_body(expense_rows, total_expenses, 'expense', 'Expenses by category',
-                                  'No expenses recorded ' ~ ('this year' if view == 'monthly' else 'yet') ~ '.', drillable_categories) }}
+                                  'No expenses recorded ' ~ period_noun ~ '.', drillable_categories) }}
             </div>
             {% for category in drillable_categories %}
                 {% set sub = subcategory_breakdowns[category] %}
@@ -352,14 +497,14 @@
             <h2>Expenses by Place</h2>
             <div class="breakdown-total">Total: ${{ '{:,.2f}'.format(total_expenses) }}{% if place_rows %} across {{ place_rows|length }} place{{ 's' if place_rows|length != 1 else '' }}{% endif %}</div>
             {{ breakdown_body(place_rows, total_expenses, 'expense', 'Expenses by place',
-                              'No expenses recorded ' ~ ('this year' if view == 'monthly' else 'yet') ~ '.') }}
+                              'No expenses recorded ' ~ period_noun ~ '.') }}
         </div>
 
         <div class="breakdown-section">
             <h2>Income by Source</h2>
             <div class="breakdown-total">Total: ${{ '{:,.2f}'.format(total_income) }}{% if income_rows %} across {{ income_rows|length }} source{{ 's' if income_rows|length != 1 else '' }}{% endif %}</div>
             {{ breakdown_body(income_rows, total_income, 'income', 'Income by source',
-                              'No income recorded ' ~ ('this year' if view == 'monthly' else 'yet') ~ '.') }}
+                              'No income recorded ' ~ period_noun ~ '.') }}
         </div>
     </div>
     <div class="income-and-expenses">
@@ -389,29 +534,6 @@
                 <label for="income_amount">Amount:</label>
                 <input type="number" id="income_amount" name="amount" step="0.01" required>
                 <br>
-                <label for="income_entry_type">Type:</label>
-                <select id="income_entry_type" name="entry_type" onchange="updateIncomeHoursVisibility()">
-                    {% for entry_type in income_entry_types %}
-                        <option value="{{ entry_type }}">{{ income_entry_type_labels[entry_type] }}</option>
-                    {% endfor %}
-                </select>
-                <br>
-                <label for="income_shift">Shift:</label>
-                <select id="income_shift" name="shift">
-                    <option value="">None</option>
-                    {% for shift in income_shifts %}
-                        <option value="{{ shift }}">{{ shift|capitalize }}</option>
-                    {% endfor %}
-                </select>
-                <br>
-                <div id="income_hours_fields">
-                    <label for="income_scheduled_hours">Scheduled Hours:</label>
-                    <input type="number" id="income_scheduled_hours" name="scheduled_hours" step="0.01" required>
-                    <br>
-                    <label for="income_extra_hours">Extra Hours:</label>
-                    <input type="number" id="income_extra_hours" name="extra_hours" step="0.01" value="0">
-                    <br>
-                </div>
                 <label for="income_description">Description:</label>
                 <textarea id="income_description" name="description"></textarea>
                 <br>
@@ -445,21 +567,19 @@
                 <h2>Income ({{ period_label }})</h2>
                 <button type="button" class="add-btn" onclick="openAddIncome()">Add Income</button>
             </div>
+            <div class="list-tools">
+                <input type="search" class="list-search" placeholder="Search income" aria-label="Search income"
+                       oninput="filterEntries(this, 'income-box')">
+                <span class="list-summary" id="income-box-summary"></span>
+                <a class="list-export" href="{{ url_for('export_csv', kind='income', **export_args) }}" title="Download income for {{ period_label }} as CSV">CSV</a>
+            </div>
             <div class="income-box">
                 {% for income in incomes %}
-                    <div class="entry-row">
+                    <div class="entry-row" data-amount="{{ income.amount }}">
                         <div>
                             <strong>{{ income.source }}</strong>
                             <div class="entry-meta">
                                 {{ income.date.strftime('%b %d, %Y') }}
-                                &middot; {{ income_entry_type_labels[income.entry_type] }}
-                                {% if income.shift %} &middot; {{ income.shift|capitalize }}{% endif %}
-                                {% if income.entry_type == 'tips' and income.scheduled_hours > 0 %}
-                                    &middot; ${{ '%.2f'|format(income.amount / income.scheduled_hours) }}/hr scheduled
-                                {% endif %}
-                                {% if income.entry_type == 'tips' and (income.scheduled_hours + income.extra_hours) > 0 %}
-                                    &middot; ${{ '%.2f'|format(income.amount / (income.scheduled_hours + income.extra_hours)) }}/hr total
-                                {% endif %}
                                 {% if income.description %} &middot; {{ income.description }}{% endif %}
                             </div>
                         </div>
@@ -467,7 +587,7 @@
                             <div class="entry-amount positive">${{ '%.2f'|format(income.amount) }}</div>
                             <div class="entry-actions">
                                 <button type="button" class="row-action" title="Edit" aria-label="Edit income entry"
-                                        onclick='openEditIncome({{ income.id|tojson }}, {{ income.date.strftime('%Y-%m-%d')|tojson }}, {{ income.source|tojson }}, {{ income.amount|tojson }}, {{ income.scheduled_hours|tojson }}, {{ income.extra_hours|tojson }}, {{ (income.description or '')|tojson }}, {{ income.entry_type|tojson }}, {{ (income.shift or '')|tojson }})'>&#9998;</button>
+                                        onclick='openEditIncome({{ income.id|tojson }}, {{ income.date.strftime('%Y-%m-%d')|tojson }}, {{ income.source|tojson }}, {{ income.amount|tojson }}, {{ (income.description or '')|tojson }})'>&#9998;</button>
                                 <form method="post" action="{{ url_for('delete_income', income_id=income.id) }}" class="row-action-form"
                                       onsubmit="return confirm('Delete this income entry?');">
                                     <button type="submit" class="row-action danger" title="Delete" aria-label="Delete income entry">&#10005;</button>
@@ -476,7 +596,7 @@
                         </div>
                     </div>
                 {% else %}
-                    <p>No income recorded yet this year.</p>
+                    <p class="empty-state">No income recorded {{ period_noun }}.</p>
                 {% endfor %}
             </div>
         </div>
@@ -529,6 +649,10 @@
                     </div>
                     <button type="button" class="icon-btn" title="Manage places" onclick="document.getElementById('manage-expense-places').showModal()">&#9881;</button>
                 </div>
+                <br>
+                <label for="expense_tags">Tags:</label>
+                <input type="text" id="expense_tags" name="tags" autocomplete="off" data-tag-input
+                       placeholder="Optional, comma-separated - e.g. Miami trip">
                 <br>
                 <label for="expense_description">Description:</label>
                 <textarea id="expense_description" name="description"></textarea>
@@ -616,9 +740,15 @@
                 <h2>Expenses ({{ period_label }})</h2>
                 <button type="button" class="add-btn" onclick="openAddExpense()">Add Expense</button>
             </div>
+            <div class="list-tools">
+                <input type="search" class="list-search" placeholder="Search expenses" aria-label="Search expenses"
+                       oninput="filterEntries(this, 'expenses-box')">
+                <span class="list-summary" id="expenses-box-summary"></span>
+                <a class="list-export" href="{{ url_for('export_csv', kind='expenses', **export_args) }}" title="Download expenses for {{ period_label }} as CSV">CSV</a>
+            </div>
             <div class="expenses-box">
                 {% for expense in expenses %}
-                    <div class="entry-row">
+                    <div class="entry-row" data-amount="{{ expense.net_amount }}">
                         <div>
                             <strong>{{ expense.category }}{% if expense.sub_category %} &rsaquo; {{ expense.sub_category }}{% endif %}</strong>
                             <div class="entry-meta">
@@ -626,13 +756,14 @@
                                 {% if expense.place %} &middot; {{ expense.place }}{% endif %}
                                 {% if expense.description %} &middot; {{ expense.description }}{% endif %}
                                 {% if expense.reimbursed %} &middot; ${{ '%.2f'|format(expense.reimbursed) }} paid back of ${{ '%.2f'|format(expense.amount) }}{% endif %}
+                                {% if expense.tags %}<span class="entry-tags">{% for tag in expense.tags %}<a class="tag-chip" href="{{ url_for('tag_detail', tag_id=tag.id) }}">{{ tag.name }}</a>{% endfor %}</span>{% endif %}
                             </div>
                         </div>
                         <div class="entry-trailing">
                             <div class="entry-amount negative">${{ '%.2f'|format(expense.net_amount) }}</div>
                             <div class="entry-actions">
                                 <button type="button" class="row-action" title="Edit" aria-label="Edit expense entry"
-                                        onclick='openEditExpense({{ expense.id|tojson }}, {{ expense.date.strftime('%Y-%m-%d')|tojson }}, {{ expense.category|tojson }}, {{ (expense.sub_category or '')|tojson }}, {{ (expense.place or '')|tojson }}, {{ expense.amount|tojson }}, {{ (expense.description or '')|tojson }})'>&#9998;</button>
+                                        onclick='openEditExpense({{ expense.id|tojson }}, {{ expense.date.strftime('%Y-%m-%d')|tojson }}, {{ expense.category|tojson }}, {{ (expense.sub_category or '')|tojson }}, {{ (expense.place or '')|tojson }}, {{ expense.amount|tojson }}, {{ (expense.description or '')|tojson }}, {{ expense.tags|map(attribute='name')|join(', ')|tojson }})'>&#9998;</button>
                                 <form method="post" action="{{ url_for('delete_expense', expense_id=expense.id) }}" class="row-action-form"
                                       onsubmit="return confirm('Delete this expense entry?');">
                                     <button type="submit" class="row-action danger" title="Delete" aria-label="Delete expense entry">&#10005;</button>
@@ -641,7 +772,7 @@
                         </div>
                     </div>
                 {% else %}
-                    <p>No expenses recorded yet this year.</p>
+                    <p class="empty-state">No expenses recorded {{ period_noun }}.</p>
                 {% endfor %}
             </div>
         </div>
@@ -649,33 +780,21 @@
 {% endblock %}
 {% block scripts %}
 <script>
-    function updateIncomeHoursVisibility() {
-        const tracksHours = document.getElementById('income_entry_type').value === 'tips';
-        document.getElementById('income_hours_fields').hidden = !tracksHours;
-        document.getElementById('income_scheduled_hours').required = tracksHours;
-    }
-
     function openAddIncome() {
         document.getElementById('add-income-form').querySelector('form').reset();
         document.getElementById('income_edit_id').value = '';
         document.getElementById('income_dialog_title').textContent = 'Add Income';
         document.getElementById('income_submit_btn').textContent = 'Add Income';
-        updateIncomeHoursVisibility();
         document.getElementById('add-income-form').showModal();
     }
 
-    function openEditIncome(id, date, source, amount, scheduledHours, extraHours, description, entryType, shift) {
+    function openEditIncome(id, date, source, amount, description) {
         document.getElementById('income_edit_id').value = id;
         document.getElementById('income_dialog_title').textContent = 'Edit Income';
         document.getElementById('income_submit_btn').textContent = 'Save Changes';
         document.getElementById('income_date').value = date;
         document.getElementById('income_source').value = source;
         document.getElementById('income_amount').value = amount;
-        document.getElementById('income_entry_type').value = entryType || 'tips';
-        document.getElementById('income_shift').value = shift || '';
-        updateIncomeHoursVisibility();
-        document.getElementById('income_scheduled_hours').value = scheduledHours;
-        document.getElementById('income_extra_hours').value = extraHours;
         document.getElementById('income_description').value = description;
         document.getElementById('add-income-form').showModal();
     }
@@ -689,7 +808,7 @@
         document.getElementById('add-expense-form').showModal();
     }
 
-    function openEditExpense(id, date, category, subCategory, place, amount, description) {
+    function openEditExpense(id, date, category, subCategory, place, amount, description, tags) {
         document.getElementById('expense_edit_id').value = id;
         document.getElementById('expense_dialog_title').textContent = 'Edit Expense';
         document.getElementById('expense_submit_btn').textContent = 'Save Changes';
@@ -699,6 +818,7 @@
         document.getElementById('expense_place').value = place;
         document.getElementById('expense_amount').value = amount;
         document.getElementById('expense_description').value = description;
+        document.getElementById('expense_tags').value = tags ? tags + ', ' : '';
         document.getElementById('add-expense-form').showModal();
     }
 
@@ -885,6 +1005,59 @@
         }
     });
 
+    // Narrow an income/expense list to rows containing every typed word, with their count and total.
+    function filterEntries(input, boxClass) {
+        const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const rows = input.closest('.income, .expenses').querySelectorAll('.' + boxClass + ' .entry-row');
+        let count = 0, total = 0;
+        rows.forEach((row) => {
+            const text = row.textContent.toLowerCase();
+            const match = words.every((word) => text.includes(word));
+            row.hidden = !match;
+            if (match) {
+                count += 1;
+                total += parseFloat(row.dataset.amount) || 0;
+            }
+        });
+        const summary = document.getElementById(boxClass + '-summary');
+        summary.textContent = words.length
+            ? count + ' match' + (count === 1 ? '' : 'es') + ' \u00B7 ' + new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(total)
+            : '';
+    }
+
+    function toggleBudgetSubs(button) {
+        const list = document.getElementById(button.getAttribute('aria-controls'));
+        const open = button.getAttribute('aria-expanded') !== 'true';
+        button.setAttribute('aria-expanded', open);
+        list.hidden = !open;
+    }
+
+    function toggleMatrixRows(button, parent) {
+        const open = button.getAttribute('aria-expanded') !== 'true';
+        button.setAttribute('aria-expanded', open);
+        document.querySelectorAll('[data-matrix-parent="' + parent + '"]').forEach((row) => { row.hidden = !open; });
+    }
+
+    // Live total in the Set Budgets dialog.
+    (function () {
+        const totalEl = document.getElementById('budget-editor-total');
+        if (!totalEl) return;
+        const inputs = document.querySelectorAll('.budget-input');
+        const format = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+        function update() {
+            let monthly = 0, yearly = 0;
+            inputs.forEach((input) => {
+                const amount = parseFloat(input.value) || 0;
+                if (document.getElementById(input.dataset.periodFor).value === 'year') yearly += amount;
+                else monthly += amount;
+            });
+            totalEl.textContent = format.format(monthly) + '/month' + (yearly ? ' + ' + format.format(yearly) + '/year' : '');
+        }
+        inputs.forEach((input) => input.addEventListener('input', update));
+        document.querySelectorAll('.budget-period').forEach((select) => select.addEventListener('change', update));
+        update();
+    })();
+
     // Clicking a category slice/row swaps the category pie for that category's subcategory pie.
     function showCategoryBreakdown(category) {
         document.querySelectorAll('#category-breakdown .breakdown-view').forEach((view) => {
@@ -939,7 +1112,7 @@
             }
         }
 
-        document.querySelectorAll('.donut-segment[data-tooltip], .bar[data-tooltip], .net-worth-point[data-tooltip]').forEach((mark) => {
+        document.querySelectorAll('.donut-segment[data-tooltip], .bar[data-tooltip], .net-worth-point[data-tooltip], .budget-meter[data-tooltip], .matrix-cell[data-tooltip]').forEach((mark) => {
             mark.addEventListener('pointerenter', () => showTooltip(mark));
             mark.addEventListener('pointerleave', hideTooltip);
             mark.addEventListener('focus', () => showTooltip(mark));

@@ -1,9 +1,12 @@
 import os
 import calendar
+import csv
 import datetime
+import io
 import math
+from urllib.parse import urlparse
 from dotenv import load_dotenv
-from flask import Flask, render_template, request, url_for, redirect, flash, jsonify
+from flask import Flask, Response, render_template, request, url_for, redirect, flash, jsonify
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import func, text
 
@@ -31,14 +34,20 @@ def money(value, decimals=2):
     return f'{sign}${abs(value):,.{decimals}f}'
 
 
-# What kind of payment a line item represents - independent of source, since one
-# job can pay both tips (real hours worked) and a periodic shift-pay differential
-# or salary (no new hours). Only 'tips' entries carry scheduled/extra hours, so
-# hourly-rate analysis can include only the entries that actually represent hours worked.
-# 'other' covers money that isn't pay at all - interest, cashback and the like.
-INCOME_ENTRY_TYPES = ['tips', 'shift_pay', 'salary', 'other']
-INCOME_ENTRY_TYPE_LABELS = {'tips': 'Tips', 'shift_pay': 'Shift Pay', 'salary': 'Salary', 'other': 'Other'}
-INCOME_SHIFTS = ['day', 'night']
+
+# Many tags per expense, many expenses per tag.
+expense_tag = expense_tracker.Table(
+    'expense_tag',
+    expense_tracker.Column('expense_id', expense_tracker.Integer, expense_tracker.ForeignKey('expense.id'), primary_key=True),
+    expense_tracker.Column('tag_id', expense_tracker.Integer, expense_tracker.ForeignKey('tag.id'), primary_key=True),
+)
+
+
+class Tag(expense_tracker.Model):
+    """A label that cuts across categories - "Miami trip", "Tax deductible" - so the total of
+    everything under it can be seen regardless of which categories it was filed in."""
+    id = expense_tracker.Column(expense_tracker.Integer, primary_key=True)
+    name = expense_tracker.Column(expense_tracker.String(50), unique=True, nullable=False)
 
 
 class Expense(expense_tracker.Model):
@@ -52,6 +61,8 @@ class Expense(expense_tracker.Model):
     # Total of the Reimbursements linked to this expense. Reports use net_amount, so a friend's
     # January Venmo for a December dinner lowers December rather than showing up in January.
     reimbursed = expense_tracker.Column(expense_tracker.Float, nullable=False, default=0.0)
+    tags = expense_tracker.relationship('Tag', secondary=expense_tag, order_by='Tag.name', lazy='selectin',
+                                        backref=expense_tracker.backref('expenses', lazy='dynamic'))
 
     @property
     def net_amount(self):
@@ -64,11 +75,7 @@ class Expense(expense_tracker.Model):
 class Income(expense_tracker.Model):
     id = expense_tracker.Column(expense_tracker.Integer, primary_key=True)
     amount = expense_tracker.Column(expense_tracker.Float, nullable=False)
-    scheduled_hours = expense_tracker.Column(expense_tracker.Float, nullable=False)
-    extra_hours = expense_tracker.Column(expense_tracker.Float, nullable=False)
     source = expense_tracker.Column(expense_tracker.String(50), nullable=False)
-    entry_type = expense_tracker.Column(expense_tracker.String(20), nullable=False, default='tips')
-    shift = expense_tracker.Column(expense_tracker.String(10))
     description = expense_tracker.Column(expense_tracker.String(200))
     date = expense_tracker.Column(expense_tracker.DateTime, default=datetime.datetime.utcnow)
 
@@ -112,6 +119,41 @@ class ExpensePlace(expense_tracker.Model):
 
     def __repr__(self):
         return f'<ExpensePlace {self.name}>'
+
+
+class CategoryBudget(expense_tracker.Model):
+    """A category's budget from `month` onward, until a later row changes it - so raising the food
+    budget in June doesn't rewrite what January was measured against. An amount of None ends the
+    budget from that month on. A 'year' budget covers bills that don't land every month (insurance,
+    annual subscriptions): spending is measured from January 1 against the yearly amount."""
+    id = expense_tracker.Column(expense_tracker.Integer, primary_key=True)
+    category_id = expense_tracker.Column(
+        expense_tracker.Integer, expense_tracker.ForeignKey('expense_category.id'), nullable=False
+    )
+    month = expense_tracker.Column(expense_tracker.DateTime, nullable=False)  # first of the month
+    amount = expense_tracker.Column(expense_tracker.Float)
+    period = expense_tracker.Column(expense_tracker.String(5), nullable=False, default='month')
+
+    __table_args__ = (
+        expense_tracker.UniqueConstraint('category_id', 'month', name='uq_budget_per_category_month'),
+    )
+
+
+BUDGET_PERIODS = ['month', 'year']
+
+# What a brand-new database starts with - few enough top-level categories that every one gets its
+# own slice in the breakdown charts. Bank transactions are matched to these by Plaid category
+# (review.PLAID_CATEGORY_HOMES), so renaming one here should be mirrored there.
+DEFAULT_EXPENSE_CATEGORIES = {
+    'Living': ['Rent', 'Utilities', 'Internet', 'Phone', 'Insurance', 'Household'],
+    'Food': ['Groceries', 'Restaurants', 'Coffee', 'Bars'],
+    'Transport': ['Gas', 'Rideshare', 'Parking', 'Public Transit', 'Car Maintenance'],
+    'Shopping': ['Clothes', 'Electronics', 'Gifts'],
+    'Health': ['Medical', 'Pharmacy', 'Gym', 'Personal Care'],
+    'Fun': ['Entertainment', 'Hobbies', 'Subscriptions'],
+    'Travel': ['Flights', 'Lodging'],
+    'Debt': ['Student Loans', 'Car Loan', 'Personal Loan'],
+}
 
 
 ACCOUNT_TYPES = ['asset', 'investment', 'liability']
@@ -225,17 +267,17 @@ class ReviewRule(expense_tracker.Model):
     sub_category = expense_tracker.Column(expense_tracker.String(50))
     place = expense_tracker.Column(expense_tracker.String(100))
     income_source = expense_tracker.Column(expense_tracker.String(50))
-    income_type = expense_tracker.Column(expense_tracker.String(20))
 
 
-def _migrate_income_columns():
-    """Backfill entry_type/shift onto an income table created before they existed."""
+def _drop_columns(table, columns):
+    """Remove columns a table no longer uses (SQLite 3.35+). The income table once tracked tips,
+    hours worked, shift and pay type - an existing database still has them, and the NOT NULL
+    hours columns would reject new rows."""
     with expense_tracker.engine.connect() as conn:
-        existing_columns = {row[1] for row in conn.execute(text('PRAGMA table_info(income)'))}
-        if 'entry_type' not in existing_columns:
-            conn.execute(text("ALTER TABLE income ADD COLUMN entry_type VARCHAR(20) NOT NULL DEFAULT 'tips'"))
-        if 'shift' not in existing_columns:
-            conn.execute(text('ALTER TABLE income ADD COLUMN shift VARCHAR(10)'))
+        existing_columns = {row[1] for row in conn.execute(text(f'PRAGMA table_info({table})'))}
+        for column in columns:
+            if column in existing_columns:
+                conn.execute(text(f'ALTER TABLE {table} DROP COLUMN {column}'))
         conn.commit()
 
 
@@ -266,6 +308,15 @@ def _migrate_plaid_account_columns():
         conn.commit()
 
 
+def _migrate_budget_columns():
+    """Backfill period onto a category_budget table created before yearly budgets existed."""
+    with expense_tracker.engine.connect() as conn:
+        existing_columns = {row[1] for row in conn.execute(text('PRAGMA table_info(category_budget)'))}
+        if 'period' not in existing_columns:
+            conn.execute(text("ALTER TABLE category_budget ADD COLUMN period VARCHAR(5) NOT NULL DEFAULT 'month'"))
+        conn.commit()
+
+
 def _seed_lookup_tables():
     """Backfill the source/category lookup tables from existing rows the first time they run."""
     if IncomeSource.query.count() == 0:
@@ -275,16 +326,26 @@ def _seed_lookup_tables():
             expense_tracker.session.add(IncomeSource(name=name))
     if ExpenseCategory.query.count() == 0:
         names = {e.category for e in Expense.query.all()}
-        for name in sorted(names):
-            expense_tracker.session.add(ExpenseCategory(name=name))
+        if names:
+            for name in sorted(names):
+                expense_tracker.session.add(ExpenseCategory(name=name))
+        else:
+            for name, subcategories in DEFAULT_EXPENSE_CATEGORIES.items():
+                category = ExpenseCategory(name=name)
+                expense_tracker.session.add(category)
+                expense_tracker.session.flush()
+                for sub_name in subcategories:
+                    expense_tracker.session.add(ExpenseSubCategory(category_id=category.id, name=sub_name))
     expense_tracker.session.commit()
 
 
 with app.app_context():
     expense_tracker.create_all()
-    _migrate_income_columns()
+    _drop_columns('income', ['scheduled_hours', 'extra_hours', 'entry_type', 'shift'])
+    _drop_columns('review_rule', ['income_type'])
     _migrate_expense_columns()
     _migrate_plaid_account_columns()
+    _migrate_budget_columns()
     _seed_lookup_tables()
 
 CHART_PLOT_HEIGHT = 212  # px, excludes the x-axis label band
@@ -331,7 +392,21 @@ def _chart_from_series(labels, income_values, expense_values):
     return periods, axis_ticks
 
 
-def _build_yearly_chart(year):
+def _month_start(moment):
+    return datetime.datetime(moment.year, moment.month, 1)
+
+
+def _add_months(month_start, count):
+    index = month_start.year * 12 + month_start.month - 1 + count
+    return datetime.datetime(index // 12, index % 12 + 1, 1)
+
+
+def _month_param(month_start):
+    return month_start.strftime('%Y-%m')
+
+
+def _build_yearly_chart(year, selected_month=None):
+    """A column per month of `year`; each column links to that month's view."""
     year_start = datetime.datetime(year, 1, 1)
     next_year_start = datetime.datetime(year + 1, 1, 1)
 
@@ -346,7 +421,12 @@ def _build_yearly_chart(year):
         monthly_expenses[expense.date.month - 1] += expense.net_amount
 
     labels = [calendar.month_abbr[month] for month in range(1, 13)]
-    return _chart_from_series(labels, monthly_income, monthly_expenses)
+    periods, axis_ticks = _chart_from_series(labels, monthly_income, monthly_expenses)
+    for month, period in enumerate(periods, start=1):
+        month_start = datetime.datetime(year, month, 1)
+        period['url'] = url_for('index', view='month', month=_month_param(month_start))
+        period['selected'] = month_start == selected_month
+    return periods, axis_ticks
 
 
 def _build_all_years_chart():
@@ -367,7 +447,11 @@ def _build_all_years_chart():
         yearly_expenses[year_index[expense.date.year]] += expense.net_amount
 
     labels = [str(year) for year in years]
-    return _chart_from_series(labels, yearly_income, yearly_expenses)
+    periods, axis_ticks = _chart_from_series(labels, yearly_income, yearly_expenses)
+    for year, period in zip(years, periods):
+        period['url'] = url_for('index', view='year', year=year)
+        period['selected'] = False
+    return periods, axis_ticks
 
 
 def _parse_month(value):
@@ -529,41 +613,397 @@ def _subcategory_breakdowns(expenses):
     return breakdowns, sorted(breakdowns)
 
 
-def _avg_hourly_rate(incomes):
-    """Weighted average $/hr across 'tips' entries - the only entries that track hours."""
-    tip_incomes = [i for i in incomes if i.entry_type == 'tips' and (i.scheduled_hours + i.extra_hours) > 0]
-    total_hours = sum(i.scheduled_hours + i.extra_hours for i in tip_incomes)
-    if not total_hours:
-        return None
-    return sum(i.amount for i in tip_incomes) / total_hours
-
-
 def _pct_change(current, previous):
     if not previous:
         return None
     return (current - previous) / previous * 100
 
 
+CENT = 0.005
+BUDGET_WARN_PCT = 90  # a budget this used up gets the warning color before it goes over
+
+
+def _budget_timeline():
+    """{category_id: [(month, amount, period), ...] oldest first} - every budget change ever made."""
+    timeline = {}
+    for b in CategoryBudget.query.order_by(CategoryBudget.month):
+        timeline.setdefault(b.category_id, []).append((b.month, b.amount, b.period or 'month'))
+    return timeline
+
+
+def _budget_on(changes, month_start):
+    """The budget in force for `month_start` - {'amount', 'period'} from the latest change made
+    on or before it - or None."""
+    current = None
+    for month, amount, period in changes:
+        if month > month_start:
+            break
+        current = (amount, period)
+    if current is None or not current[0] or current[0] <= 0:
+        return None
+    return {'amount': current[0], 'period': current[1]}
+
+
+def _months_with_data(first_month, last_month):
+    """How many months from the first expense ever recorded through `last_month` - so a
+    3-month average right after a fresh start isn't dragged down by months with no data."""
+    earliest = expense_tracker.session.query(func.min(Expense.date)).scalar()
+    if earliest is None:
+        return 0
+    first_month = max(first_month, _month_start(earliest))
+    if first_month > last_month:
+        return 0
+    return (last_month.year - first_month.year) * 12 + last_month.month - first_month.month + 1
+
+
+def _meter(amount, budget):
+    pct = amount / budget * 100
+    if amount > budget + CENT:
+        status = 'over'
+    elif pct >= BUDGET_WARN_PCT and budget - amount > CENT:
+        status = 'warn'
+    else:
+        status = 'ok'
+    return {'pct': pct, 'fill_pct': max(min(pct, 100), 0), 'status': status, 'left': budget - amount}
+
+
+def budget_spending(month_start):
+    """{category: {'spent', 'budget', 'period'}} for every budgeted category in a month, where
+    spent is the month's spending for a monthly budget and January-to-date for a yearly one.
+    Used by the review inbox to show where a transaction would leave its category."""
+    year_start = datetime.datetime(month_start.year, 1, 1)
+    month_end = _add_months(month_start, 1)
+    timeline = _budget_timeline()
+    month_spent, year_spent = {}, {}
+    for e in Expense.query.filter(Expense.date >= year_start, Expense.date < month_end):
+        year_spent[e.category] = year_spent.get(e.category, 0.0) + e.net_amount
+        if e.date >= month_start:
+            month_spent[e.category] = month_spent.get(e.category, 0.0) + e.net_amount
+    result = {}
+    for category in ExpenseCategory.query.all():
+        budget = _budget_on(timeline.get(category.id, []), month_start)
+        if budget:
+            spent = (year_spent if budget['period'] == 'year' else month_spent).get(category.name, 0.0)
+            result[category.name] = {'spent': spent, 'budget': budget['amount'], 'period': budget['period']}
+    return result
+
+
+def _budget_card(month_start, expenses, now):
+    """Spent vs budget per category for one month, with last month and a 3-month average for
+    context (also shown when setting budgets). Yearly budgets are measured January-to-date."""
+    categories = ExpenseCategory.query.order_by(ExpenseCategory.name).all()
+    timeline = _budget_timeline()
+    spent = _category_totals(expenses)
+    subcategory_spent = {}
+    for e in expenses:
+        subs = subcategory_spent.setdefault(e.category, {})
+        label = e.sub_category or 'Misc'
+        subs[label] = subs.get(label, 0.0) + e.net_amount
+
+    year_start = datetime.datetime(month_start.year, 1, 1)
+    year_spent = _category_totals(
+        Expense.query.filter(Expense.date >= year_start, Expense.date < _add_months(month_start, 1)).all()
+    )
+
+    last_month_start = _add_months(month_start, -1)
+    history_start = _add_months(month_start, -3)
+    last_month_spent, history_spent = {}, {}
+    for e in Expense.query.filter(Expense.date >= history_start, Expense.date < month_start):
+        history_spent[e.category] = history_spent.get(e.category, 0.0) + e.net_amount
+        if e.date >= last_month_start:
+            last_month_spent[e.category] = last_month_spent.get(e.category, 0.0) + e.net_amount
+    history_months = _months_with_data(history_start, last_month_start)
+
+    is_current = month_start == _month_start(now)
+    days_in_month = calendar.monthrange(month_start.year, month_start.month)[1]
+    days_in_year = 366 if calendar.isleap(month_start.year) else 365
+    month_pace = now.day / days_in_month * 100 if is_current else None
+    year_pace = now.timetuple().tm_yday / days_in_year * 100 if is_current else None
+
+    names = [(c.id, c.name) for c in categories]
+    known = {c.name for c in categories}
+    # An expense can still carry a category name that's no longer in the list.
+    names += [(None, name) for name in sorted(spent) if name not in known]
+
+    monthly, yearly, unbudgeted, editor = [], [], [], []
+    for category_id, name in names:
+        budget = _budget_on(timeline.get(category_id, []), month_start)
+        amount = spent.get(name, 0.0)
+        avg = history_spent.get(name, 0.0) / history_months if history_months else None
+        if category_id is not None:
+            editor.append({'id': category_id, 'name': name, 'avg': avg,
+                           'budget': budget['amount'] if budget else None,
+                           'period': budget['period'] if budget else 'month',
+                           'last_month': last_month_spent.get(name, 0.0),
+                           'year_spent': year_spent.get(name, 0.0)})
+        if budget is None and abs(amount) < CENT:
+            continue
+        subs = sorted(subcategory_spent.get(name, {}).items(), key=lambda item: item[1], reverse=True)
+        row = {
+            'name': name,
+            'spent': amount,
+            'month_spent': amount,
+            'last_month': last_month_spent.get(name, 0.0),
+            'avg': avg,
+            'subcategories': [{'name': n, 'spent': v} for n, v in subs if abs(v) >= CENT],
+        }
+        if budget is None:
+            unbudgeted.append(row)
+        elif budget['period'] == 'year':
+            row.update(budget=budget['amount'], spent=year_spent.get(name, 0.0), pace_pct=year_pace)
+            row.update(_meter(row['spent'], row['budget']))
+            yearly.append(row)
+        else:
+            row.update(budget=budget['amount'], pace_pct=month_pace)
+            row.update(_meter(amount, budget['amount']))
+            monthly.append(row)
+
+    for rows in (monthly, yearly):
+        rows.sort(key=lambda r: (-r['budget'], r['name']))
+    unbudgeted.sort(key=lambda r: -r['spent'])
+
+    total_budget = sum(r['budget'] for r in monthly)
+    total = {'budget': total_budget, 'spent': sum(r['spent'] for r in monthly), 'pace_pct': month_pace}
+    per_day = None
+    if total_budget:
+        total.update(_meter(total['spent'], total_budget))
+        if is_current and total['left'] > 0:
+            per_day = total['left'] / (days_in_month - now.day + 1)
+
+    return {
+        'month_label': month_start.strftime('%B %Y'),
+        'month_name': month_start.strftime('%B'),
+        'month_value': _month_param(month_start),
+        'year': month_start.year,
+        'rows': monthly,
+        'yearly': yearly,
+        'unbudgeted': unbudgeted,
+        'unbudgeted_spent': sum(r['spent'] for r in unbudgeted),
+        'total': total,
+        'per_day': per_day,
+        'has_pace': is_current,
+        'day': now.day if is_current else None,
+        'days_in_month': days_in_month,
+        'history_months': history_months,
+        'editor': editor,
+    }
+
+
+def _financials_table(columns, index_of, expenses, incomes, now, budgets_for=None):
+    """A statement with one column per period: income by source, spending by category, and what
+    was left. `index_of(date)` gives a date's column (or None to skip it). `budgets_for(category)`,
+    month columns only, gives each column's budget so overspending shows in the grid. Averages
+    are always per month - over the months from the first entry to now (or the table's end)."""
+    count = len(columns)
+    by_category, by_subcategory, by_source = {}, {}, {}
+    first = None
+    for e in expenses:
+        i = index_of(e.date)
+        if i is None:
+            continue
+        first = min(first or e.date, e.date)
+        by_category.setdefault(e.category, [0.0] * count)[i] += e.net_amount
+        subs = by_subcategory.setdefault(e.category, {})
+        subs.setdefault(e.sub_category or 'Misc', [0.0] * count)[i] += e.net_amount
+    for income in incomes:
+        i = index_of(income.date)
+        if i is None:
+            continue
+        first = min(first or income.date, income.date)
+        by_source.setdefault(income.source or 'Other', [0.0] * count)[i] += income.amount
+
+    past = [i for i, c in enumerate(columns) if not c['future']]
+    last_index = past[-1] if past else -1
+    last_month = min(_month_start(now), columns[last_index]['last_month']) if past else None
+    months_elapsed = 0
+    if first is not None and last_month is not None and first <= last_month + datetime.timedelta(days=31):
+        months_elapsed = max(0, (last_month.year - first.year) * 12 + last_month.month - first.month + 1)
+
+    def avg(total):
+        return total / months_elapsed if months_elapsed else None
+
+    # Budgets over exactly the months Total and Avg/mo cover, each month at the budget it had then,
+    # so Total vs Budget and Avg/mo vs Budget/mo stay like-for-like when a budget changes mid-year.
+    # A yearly budget counts as a twelfth per month.
+    window = [_add_months(_month_start(first), k) for k in range(months_elapsed)] if months_elapsed else []
+    timeline = _budget_timeline()
+    category_ids = {c.name: c.id for c in ExpenseCategory.query.all()}
+
+    def budget_sum(name):
+        changes = timeline.get(category_ids.get(name), [])
+        amounts = [_budget_on(changes, m) for m in window]
+        if not any(amounts):
+            return None
+        return sum(b['amount'] / 12 if b['period'] == 'year' else b['amount'] for b in amounts if b)
+
+    shade = len(past) > 1  # shading against the busiest period needs more than one period
+
+    def cells(values, budgets=None):
+        peak = max(values, default=0) if shade else 0
+        out = []
+        running = 0.0
+        for i, value in enumerate(values):
+            running += value
+            budget = budgets[i] if budgets else None
+            cell = {
+                'amount': value,
+                'heat': round(value / peak, 3) if peak > 0 and value > 0 else 0,
+                'future': columns[i]['future'],
+                'over': False,
+                'note': None,
+            }
+            if budget and budget['period'] == 'year':
+                before = running - value
+                cell['over'] = running > budget['amount'] + CENT and before <= budget['amount'] + CENT
+                cell['note'] = f"{money(running, 0)} of {money(budget['amount'], 0)} yearly budget so far"
+            elif budget:
+                cell['over'] = value > budget['amount'] + CENT
+                cell['note'] = f"of {money(budget['amount'], 0)} budget"
+            out.append(cell)
+        return out
+
+    def plain(values):
+        return [{'amount': v, 'future': columns[i]['future']} for i, v in enumerate(values)]
+
+    rows = []
+    for name, values in sorted(by_category.items(), key=lambda item: -sum(item[1])):
+        budgets = budgets_for(name) if budgets_for else None
+        total = sum(values)
+        subrows = []
+        subs = by_subcategory.get(name, {})
+        if any(sub != 'Misc' for sub in subs):
+            for sub_name, sub_values in sorted(subs.items(), key=lambda item: -sum(item[1])):
+                sub_total = sum(sub_values)
+                subrows.append({'name': sub_name, 'cells': cells(sub_values), 'total': sub_total, 'avg': avg(sub_total)})
+        planned = budget_sum(name)
+        rows.append({
+            'name': name,
+            'cells': cells(values, budgets),
+            'total': total,
+            'avg': avg(total),
+            'budget_total': planned,
+            'budget_avg': avg(planned) if planned is not None else None,
+            'over': planned is not None and total > planned + CENT,
+            'subrows': subrows,
+        })
+
+    spending = [sum(v[i] for v in by_category.values()) for i in range(count)]
+    spending_total = sum(spending)
+    income_rows = []
+    for name, values in sorted(by_source.items(), key=lambda item: -sum(item[1])):
+        total = sum(values)
+        income_rows.append({'name': name, 'cells': plain(values), 'total': total, 'avg': avg(total)})
+    income = [sum(v[i] for v in by_source.values()) for i in range(count)]
+    income_total = sum(income)
+    net = [income[i] - spending[i] for i in range(count)]
+    net_total = income_total - spending_total
+    planned_total = sum(r['budget_total'] for r in rows if r['budget_total'] is not None)
+    has_budgets = any(r['budget_total'] is not None for r in rows)
+    return {
+        'columns': columns,
+        'rows': rows,
+        'totals': cells(spending),
+        'grand_total': spending_total,
+        'grand_avg': avg(spending_total),
+        'income_rows': income_rows,
+        'income_totals': plain(income),
+        'income_total': income_total,
+        'income_avg': avg(income_total),
+        'net': plain(net),
+        'net_total': net_total,
+        'net_avg': avg(net_total),
+        'rates': [{'amount': net[i] / income[i] * 100 if income[i] >= CENT else None,
+                   'future': columns[i]['future']} for i in range(count)],
+        'rate_total': net_total / income_total * 100 if income_total >= CENT else None,
+        'any_over': any(c['over'] for r in rows for c in r['cells']) or any(r['over'] for r in rows),
+        'has_budgets': has_budgets,
+        'budget_total': planned_total,
+        'budget_avg': avg(planned_total),
+        'spending_over': has_budgets and spending_total > planned_total + CENT,
+        # The plan: income minus budget is what the budget says you'd keep.
+        'planned_net': income_total - planned_total,
+        'planned_net_avg': avg(income_total - planned_total),
+        'months_elapsed': months_elapsed,
+    }
+
+
+def _category_month_matrix(year, expenses, incomes, now):
+    """One year, a column per month, with each month's budgets."""
+    timeline = _budget_timeline()
+    category_ids = {c.name: c.id for c in ExpenseCategory.query.all()}
+    months = [datetime.datetime(year, m, 1) for m in range(1, 13)]
+    current_month = _month_start(now)
+    columns = [{'label': calendar.month_abbr[m.month], 'url': url_for('index', view='month', month=_month_param(m)),
+                'future': m > current_month, 'last_month': m} for m in months]
+
+    def budgets_for(name):
+        changes = timeline.get(category_ids.get(name), [])
+        return [_budget_on(changes, m) for m in months]
+
+    table = _financials_table(columns, lambda d: d.month - 1 if d.year == year else None,
+                              expenses, incomes, now, budgets_for)
+    table.update(title='Financials by Month', column_noun='month')
+    return table
+
+
+def _category_year_matrix(expenses, incomes, now):
+    """Every year side by side, for the all-time view."""
+    years = {d.year for d in [e.date for e in expenses] + [i.date for i in incomes]}
+    years = list(range(min(years | {now.year}), max(years | {now.year}) + 1))
+    columns = [{'label': str(y), 'url': url_for('index', view='year', year=y),
+                'future': y > now.year, 'last_month': datetime.datetime(y, 12, 1)} for y in years]
+    table = _financials_table(columns, lambda d: d.year - years[0], expenses, incomes, now)
+    table.update(title='Financials by Year', column_noun='year')
+    return table
+
+
+DASHBOARD_VIEWS = ('month', 'year', 'all')
+# Older links used 'monthly' for a year of monthly columns and 'yearly' for all-time.
+LEGACY_VIEW_NAMES = {'monthly': 'year', 'yearly': 'all'}
+
+
 @app.route('/')
 def index():
     now = datetime.datetime.utcnow()
+    current_month = _month_start(now)
     view = request.args.get('view')
-    view = view if view in ('monthly', 'yearly') else 'monthly'
-    view_year = request.args.get('year', type=int) or now.year
+    view = LEGACY_VIEW_NAMES.get(view, view)
+    view = view if view in DASHBOARD_VIEWS else 'month'
 
-    if view == 'yearly':
-        # All-time: one column per calendar year, so there's no single period to page through.
-        period_start, period_end = None, None
-        chart_periods, axis_ticks = _build_all_years_chart()
-        period_label = 'All-Time'
-        prev_year, next_year, can_go_next = None, None, False
-    else:
+    month_start = None
+    if view == 'month':
+        month_start = _parse_month(request.args.get('month')) or current_month
+        month_start = min(month_start, current_month)
+        period_start, period_end = month_start, _add_months(month_start, 1)
+        prev_start = _add_months(month_start, -1)
+        chart_periods, axis_ticks = _build_yearly_chart(month_start.year, selected_month=month_start)
+        view_year = month_start.year
+        period_label = month_start.strftime('%B %Y')
+        period_noun = 'this month'
+        compare_label = 'vs ' + prev_start.strftime('%B')
+        prev_url = url_for('index', view='month', month=_month_param(prev_start))
+        next_url = (url_for('index', view='month', month=_month_param(period_end))
+                    if month_start < current_month else None)
+    elif view == 'year':
+        view_year = min(request.args.get('year', type=int) or now.year, now.year)
         period_start = datetime.datetime(view_year, 1, 1)
         period_end = datetime.datetime(view_year + 1, 1, 1)
+        prev_start = datetime.datetime(view_year - 1, 1, 1)
         chart_periods, axis_ticks = _build_yearly_chart(view_year)
         period_label = str(view_year)
-        prev_year, next_year = view_year - 1, view_year + 1
-        can_go_next = view_year < now.year
+        period_noun = 'this year'
+        compare_label = f'vs {view_year - 1}'
+        prev_url = url_for('index', view='year', year=view_year - 1)
+        next_url = url_for('index', view='year', year=view_year + 1) if view_year < now.year else None
+    else:
+        # All-time: one column per calendar year, so there's no single period to page through.
+        view_year = now.year
+        period_start = period_end = prev_start = None
+        chart_periods, axis_ticks = _build_all_years_chart()
+        period_label = 'All-Time'
+        period_noun = 'yet'
+        compare_label = None
+        prev_url = next_url = None
 
     if period_start is not None:
         incomes = Income.query.filter(
@@ -583,17 +1023,15 @@ def index():
 
     net_savings = total_income - total_expenses
     savings_rate = (net_savings / total_income * 100) if total_income else None
-    avg_hourly_rate = _avg_hourly_rate(incomes)
 
-    if view == 'monthly':
-        prev_year_start = datetime.datetime(view_year - 1, 1, 1)
+    if prev_start is not None:
         prev_income_total = expense_tracker.session.query(func.coalesce(func.sum(Income.amount), 0.0)).filter(
-            Income.date >= prev_year_start, Income.date < period_start
+            Income.date >= prev_start, Income.date < period_start
         ).scalar()
         prev_expense_total = expense_tracker.session.query(
             func.coalesce(func.sum(Expense.amount - Expense.reimbursed), 0.0)
         ).filter(
-            Expense.date >= prev_year_start, Expense.date < period_start
+            Expense.date >= prev_start, Expense.date < period_start
         ).scalar()
         income_delta_pct = _pct_change(total_income, prev_income_total)
         expense_delta_pct = _pct_change(total_expenses, prev_expense_total)
@@ -601,32 +1039,13 @@ def index():
         income_delta_pct = None
         expense_delta_pct = None
 
-    # Net worth is a running balance, not a flow, so it ignores the monthly/yearly toggle.
-    net_worth = _build_net_worth_chart()
-    net_worth_delta_pct = None
-    if net_worth and net_worth['prev_net_worth']:
-        net_worth_delta_pct = (
-            (net_worth['current_net_worth'] - net_worth['prev_net_worth']) / abs(net_worth['prev_net_worth']) * 100
-        )
-    latest_balance_by_account = {}
-    balance_count_by_account = {}
-    for b in AccountBalance.query.order_by(AccountBalance.date).all():
-        latest_balance_by_account[b.account_id] = b.balance
-        balance_count_by_account[b.account_id] = balance_count_by_account.get(b.account_id, 0) + 1
-    plaid_linked_account_ids = {
-        pa.account_id for pa in PlaidAccount.query.filter(PlaidAccount.account_id.isnot(None)).all()
-    }
-    accounts_detailed = [
-        {
-            'id': a.id,
-            'name': a.name,
-            'account_type': a.account_type,
-            'latest_balance': latest_balance_by_account.get(a.id),
-            'balance_count': balance_count_by_account.get(a.id, 0),
-            'plaid_linked': a.id in plaid_linked_account_ids,
-        }
-        for a in Account.query.order_by(Account.name).all()
-    ]
+    budget = _budget_card(month_start, expenses, now) if view == 'month' else None
+    if view == 'year':
+        matrix = _category_month_matrix(view_year, expenses, incomes, now)
+    elif view == 'all':
+        matrix = _category_year_matrix(expenses, incomes, now)
+    else:
+        matrix = None
 
     income_sources = [s.name for s in IncomeSource.query.order_by(IncomeSource.name).all()]
     expense_categories = [c.name for c in ExpenseCategory.query.order_by(ExpenseCategory.name).all()]
@@ -672,21 +1091,30 @@ def index():
         {'id': p.id, 'name': p.name, 'count': expense_place_usage.get(p.name, 0)}
         for p in ExpensePlace.query.order_by(ExpensePlace.name).all()
     ]
+    export_args = ({'start': period_start.strftime('%Y-%m-%d'), 'end': period_end.strftime('%Y-%m-%d')}
+                   if period_start is not None else {})
+    # New entries default to a date inside the period being looked at.
+    default_entry_date = now if view != 'month' or month_start == current_month else _add_months(month_start, 1) - datetime.timedelta(days=1)
     return render_template(
         'index.html',
         active_page='dashboard',
         view=view,
         view_year=view_year,
+        month_value=_month_param(month_start or current_month),
         period_label=period_label,
-        prev_year=prev_year,
-        next_year=next_year,
-        can_go_next=can_go_next,
+        period_noun=period_noun,
+        compare_label=compare_label,
+        prev_url=prev_url,
+        next_url=next_url,
+        budget=budget,
+        matrix=matrix,
+        export_args=export_args,
         incomes=incomes,
         expenses=expenses,
         chart_periods=chart_periods,
         axis_ticks=axis_ticks,
         chart_plot_height=CHART_PLOT_HEIGHT,
-        today=now.strftime('%Y-%m-%d'),
+        today=default_entry_date.strftime('%Y-%m-%d'),
         expense_rows=expense_rows,
         income_rows=income_rows,
         place_rows=place_rows,
@@ -696,16 +1124,8 @@ def index():
         total_income=total_income,
         net_savings=net_savings,
         savings_rate=savings_rate,
-        avg_hourly_rate=avg_hourly_rate,
         income_delta_pct=income_delta_pct,
         expense_delta_pct=expense_delta_pct,
-        net_worth=net_worth,
-        net_worth_delta_pct=net_worth_delta_pct,
-        accounts_detailed=accounts_detailed,
-        plaid_status=plaid_sync.dashboard_status(),
-        balance_history=_balance_history(),
-        account_type_labels=ACCOUNT_TYPE_LABELS,
-        current_month_value=now.strftime('%Y-%m'),
         donut_radius=DONUT_RADIUS,
         income_sources=income_sources,
         expense_categories=expense_categories,
@@ -715,9 +1135,193 @@ def index():
         expense_categories_detailed=expense_categories_detailed,
         expense_subcategories_detailed=expense_subcategories_detailed,
         expense_places_detailed=expense_places_detailed,
-        income_entry_types=INCOME_ENTRY_TYPES,
-        income_entry_type_labels=INCOME_ENTRY_TYPE_LABELS,
-        income_shifts=INCOME_SHIFTS,
+    )
+
+
+@app.route('/save_budgets', methods=['POST'])
+def save_budgets():
+    """Set budgets from a month onward. A month only gets its own row when its budget differs
+    from the month before, so budgets carry forward until changed."""
+    month_start = _parse_month(request.form.get('month'))
+    if month_start is None:
+        flash('Pick a valid month.')
+        return _back()
+
+    timeline = _budget_timeline()
+    previous_month = _add_months(month_start, -1)
+    changed = 0
+    for category in ExpenseCategory.query.all():
+        raw = request.form.get(f'budget_{category.id}')
+        if raw is None:
+            continue
+        raw = raw.strip().replace(',', '').lstrip('$')
+        period = request.form.get(f'period_{category.id}') or 'month'
+        if period not in BUDGET_PERIODS:
+            period = 'month'
+        try:
+            amount = float(raw) if raw else None
+        except ValueError:
+            flash(f'Budget for "{category.name}" must be a number.')
+            return _back()
+        wanted = {'amount': amount, 'period': period} if amount and amount > 0 else None
+
+        changes = timeline.get(category.id, [])
+        if _same_budget(wanted, _budget_on(changes, month_start)):
+            continue
+        changed += 1
+        row = CategoryBudget.query.filter_by(category_id=category.id, month=month_start).first()
+        if _same_budget(wanted, _budget_on(changes, previous_month)):
+            # Back to what the month before had - this month needs no row of its own.
+            if row:
+                expense_tracker.session.delete(row)
+            continue
+        if row is None:
+            row = CategoryBudget(category_id=category.id, month=month_start)
+            expense_tracker.session.add(row)
+        row.amount = wanted['amount'] if wanted else None
+        row.period = wanted['period'] if wanted else 'month'
+
+    expense_tracker.session.commit()
+    if changed:
+        flash(f'Updated {changed} budget(s) from {month_start.strftime("%B %Y")} onward.')
+    return _back()
+
+
+@app.route('/export/<kind>.csv')
+def export_csv(kind):
+    """The period's expenses or income as a spreadsheet-friendly CSV (start inclusive, end exclusive)."""
+    if kind not in ('expenses', 'income'):
+        return 'Unknown export.', 404
+    try:
+        start = datetime.datetime.strptime(request.args['start'], '%Y-%m-%d') if request.args.get('start') else None
+        end = datetime.datetime.strptime(request.args['end'], '%Y-%m-%d') if request.args.get('end') else None
+    except ValueError:
+        return 'Dates must be YYYY-MM-DD.', 400
+
+    model = Expense if kind == 'expenses' else Income
+    query = model.query
+    if start:
+        query = query.filter(model.date >= start)
+    if end:
+        query = query.filter(model.date < end)
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    if kind == 'expenses':
+        writer.writerow(['Date', 'Category', 'Subcategory', 'Place', 'Description', 'Tags', 'Charged', 'Paid back', 'Net'])
+        for e in query.order_by(Expense.date, Expense.id):
+            writer.writerow([e.date.strftime('%Y-%m-%d'), e.category, e.sub_category or '', e.place or '',
+                             e.description or '', '; '.join(t.name for t in e.tags),
+                             f'{e.amount:.2f}', f'{e.reimbursed or 0:.2f}', f'{e.net_amount:.2f}'])
+    else:
+        writer.writerow(['Date', 'Source', 'Description', 'Amount'])
+        for i in query.order_by(Income.date, Income.id):
+            writer.writerow([i.date.strftime('%Y-%m-%d'), i.source, i.description or '', f'{i.amount:.2f}'])
+
+    span = f"{start:%Y-%m-%d}_to_{(end - datetime.timedelta(days=1)):%Y-%m-%d}" if start and end else 'all-time'
+    return Response(out.getvalue(), mimetype='text/csv',
+                    headers={'Content-Disposition': f'attachment; filename="{kind}_{span}.csv"'})
+
+
+def _same_budget(a, b):
+    if a is None or b is None:
+        return a is None and b is None
+    return a['period'] == b['period'] and abs(a['amount'] - b['amount']) < CENT
+
+
+def _back():
+    """Return to the page the form was sent from (e.g. the month being looked at), else the dashboard."""
+    referrer = urlparse(request.referrer or '')
+    if referrer.netloc == request.host and referrer.path.startswith('/'):
+        return redirect(referrer.path + (f'?{referrer.query}' if referrer.query else ''))
+    return redirect(url_for('index'))
+
+
+def set_tags(expense, raw):
+    """Replace an expense's tags with a comma-separated list, reusing existing tags whatever their
+    capitalization so "miami trip" and "Miami Trip" don't become two tags."""
+    names, seen = [], set()
+    for part in (raw or '').split(','):
+        name = ' '.join(part.split())[:50]
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            names.append(name)
+    existing = {t.name.lower(): t for t in Tag.query.filter(func.lower(Tag.name).in_(list(seen)))} if seen else {}
+    tags = []
+    for name in names:
+        tag = existing.get(name.lower())
+        if tag is None:
+            tag = Tag(name=name)
+            expense_tracker.session.add(tag)
+            existing[name.lower()] = tag
+        tags.append(tag)
+    expense.tags = tags
+
+
+@app.context_processor
+def inject_tag_names():
+    """Every page's tag inputs suggest from the same list."""
+    return {'all_tag_names': [t.name for t in Tag.query.order_by(Tag.name)]}
+
+
+# A manual account's balance counts as overdue once it's missing for a month that has ended, or
+# for the current month in its last few days (balances are month-end snapshots).
+BALANCE_REMINDER_DAYS = 3
+
+
+def _accounts_detailed(now):
+    """Every account with its latest balance, the month that balance is for, whether it syncs from
+    a bank, and whether a manual one is due for an update."""
+    current_month = _month_start(now)
+    days_left = calendar.monthrange(now.year, now.month)[1] - now.day
+    due_month = current_month if days_left < BALANCE_REMINDER_DAYS else _add_months(current_month, -1)
+    latest = {}
+    counts = {}
+    for b in AccountBalance.query.order_by(AccountBalance.date).all():
+        latest[b.account_id] = b
+        counts[b.account_id] = counts.get(b.account_id, 0) + 1
+    synced = {pa.account_id for pa in PlaidAccount.query.filter(PlaidAccount.account_id.isnot(None)).all()}
+    accounts = []
+    for a in Account.query.order_by(Account.name).all():
+        balance = latest.get(a.id)
+        accounts.append({
+            'id': a.id,
+            'name': a.name,
+            'account_type': a.account_type,
+            'latest_balance': balance.balance if balance else None,
+            'latest_month': balance.date if balance else None,
+            'balance_count': counts.get(a.id, 0),
+            'plaid_linked': a.id in synced,
+            'needs_update': a.id not in synced and (balance is None or balance.date < due_month),
+        })
+    return accounts
+
+
+@app.context_processor
+def inject_balance_reminders():
+    """Count for the Net Worth tab's badge: manual accounts (ones no bank syncs) that are due."""
+    return {'balance_reminder_count': sum(1 for a in _accounts_detailed(datetime.datetime.utcnow()) if a['needs_update'])}
+
+
+@app.route('/net-worth')
+def net_worth():
+    now = datetime.datetime.utcnow()
+    chart = _build_net_worth_chart()
+    delta_pct = None
+    if chart and chart['prev_net_worth']:
+        delta_pct = (chart['current_net_worth'] - chart['prev_net_worth']) / abs(chart['prev_net_worth']) * 100
+    return render_template(
+        'net_worth.html',
+        active_page='net_worth',
+        net_worth=chart,
+        net_worth_delta_pct=delta_pct,
+        accounts_detailed=_accounts_detailed(now),
+        plaid_status=plaid_sync.dashboard_status(),
+        balance_history=_balance_history(),
+        account_type_labels=ACCOUNT_TYPE_LABELS,
+        account_types=ACCOUNT_TYPES,
+        current_month_value=now.strftime('%Y-%m'),
+        chart_plot_height=CHART_PLOT_HEIGHT,
     )
 
 
@@ -748,18 +1352,18 @@ def add_expense():
 
     if not amount or not category:
         flash('Amount and category are required for an expense.')
-        return redirect(url_for('index'))
+        return _back()
 
     try:
         amount = float(amount)
     except ValueError:
         flash('Amount must be a number.')
-        return redirect(url_for('index'))
+        return _back()
 
     entry_date, error = _parse_form_date(request.form.get('date'))
     if error:
         flash(error)
-        return redirect(url_for('index'))
+        return _back()
 
     # Place is free-typed with suggestions rather than picked from a locked list, so it grows
     # the lookup table on its own instead of requiring a separate "add" step like category does.
@@ -771,7 +1375,7 @@ def add_expense():
         if amount < expense.reimbursed:
             flash(f'${expense.reimbursed:,.2f} has already been paid back toward this expense, '
                   'so its amount can\'t be lower than that.')
-            return redirect(url_for('index'))
+            return _back()
         expense.amount = amount
         expense.category = category
         expense.sub_category = sub_category
@@ -779,70 +1383,46 @@ def add_expense():
         expense.description = description
         expense.date = entry_date
     else:
-        expense_tracker.session.add(Expense(amount=amount, category=category, sub_category=sub_category, place=place, description=description, date=entry_date))
+        expense = Expense(amount=amount, category=category, sub_category=sub_category, place=place, description=description, date=entry_date)
+        expense_tracker.session.add(expense)
+    set_tags(expense, request.form.get('tags'))
 
     expense_tracker.session.commit()
 
-    return redirect(url_for('index'))
+    return _back()
 
 @app.route('/add_income', methods=['POST'])
 def add_income():
     income_id = request.form.get('id')
     amount = request.form.get('amount')
-    entry_type = request.form.get('entry_type') or 'tips'
-    scheduled_hours = request.form.get('scheduled_hours')
-    extra_hours = request.form.get('extra_hours') or '0'
     source = request.form.get('source')
-    shift = request.form.get('shift') or None
     description = request.form.get('description')
 
-    if entry_type not in INCOME_ENTRY_TYPES:
-        flash('Invalid income type.')
-        return redirect(url_for('index'))
-    if shift and shift not in INCOME_SHIFTS:
-        flash('Invalid shift.')
-        return redirect(url_for('index'))
-
-    # Only 'tips' entries represent hours actually worked - shift_pay/salary entries
-    # are payments on hours already logged elsewhere, so they don't track hours.
-    tracks_hours = entry_type == 'tips'
-
-    if not amount or not source or (tracks_hours and not scheduled_hours):
-        flash('Amount and source are required, and scheduled hours are required for tips entries.')
-        return redirect(url_for('index'))
-
+    if not amount or not source:
+        flash('Amount and source are required.')
+        return _back()
     try:
         amount = float(amount)
-        scheduled_hours = float(scheduled_hours) if tracks_hours else 0.0
-        extra_hours = float(extra_hours) if tracks_hours else 0.0
     except ValueError:
-        flash('Amount, scheduled hours, and extra hours must be numbers.')
-        return redirect(url_for('index'))
+        flash('Amount must be a number.')
+        return _back()
 
     entry_date, error = _parse_form_date(request.form.get('date'))
     if error:
         flash(error)
-        return redirect(url_for('index'))
+        return _back()
 
     if income_id:
         income = Income.query.get_or_404(income_id)
         income.amount = amount
-        income.scheduled_hours = scheduled_hours
-        income.extra_hours = extra_hours
         income.source = source
-        income.entry_type = entry_type
-        income.shift = shift
         income.description = description
         income.date = entry_date
     else:
-        expense_tracker.session.add(Income(
-            amount=amount, scheduled_hours=scheduled_hours, extra_hours=extra_hours,
-            source=source, entry_type=entry_type, shift=shift, description=description, date=entry_date,
-        ))
+        expense_tracker.session.add(Income(amount=amount, source=source, description=description, date=entry_date))
 
     expense_tracker.session.commit()
-
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/delete_income/<int:income_id>', methods=['POST'])
@@ -852,7 +1432,7 @@ def delete_income(income_id):
     BankTransaction.query.filter_by(income_id=income.id).update({'income_id': None, 'status': 'ignored'})
     expense_tracker.session.delete(income)
     expense_tracker.session.commit()
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/delete_expense/<int:expense_id>', methods=['POST'])
@@ -866,7 +1446,7 @@ def delete_expense(expense_id):
     BankTransaction.query.filter_by(expense_id=expense.id).update({'expense_id': None, 'status': 'ignored'})
     expense_tracker.session.delete(expense)
     expense_tracker.session.commit()
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/add_income_source', methods=['POST'])
@@ -943,11 +1523,11 @@ def rename_income_source(source_id):
 
     if not new_name:
         flash('Name cannot be empty.')
-        return redirect(url_for('index'))
+        return _back()
 
     old_name = source.name
     if new_name == old_name:
-        return redirect(url_for('index'))
+        return _back()
 
     existing = IncomeSource.query.filter_by(name=new_name).first()
     if existing and existing.id != source.id:
@@ -962,7 +1542,7 @@ def rename_income_source(source_id):
     ReviewRule.query.filter_by(income_source=old_name).update({'income_source': new_name})
 
     expense_tracker.session.commit()
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/delete_income_source/<int:source_id>', methods=['POST'])
@@ -971,12 +1551,12 @@ def delete_income_source(source_id):
     in_use = Income.query.filter_by(source=source.name).first() is not None
     if in_use:
         flash(f'"{source.name}" is used by existing income entries - rename it instead, or edit those entries first.')
-        return redirect(url_for('index'))
+        return _back()
 
     expense_tracker.session.delete(source)
     expense_tracker.session.commit()
     flash(f'Deleted source "{source.name}".')
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/rename_expense_category/<int:category_id>', methods=['POST'])
@@ -986,11 +1566,11 @@ def rename_expense_category(category_id):
 
     if not new_name:
         flash('Name cannot be empty.')
-        return redirect(url_for('index'))
+        return _back()
 
     old_name = category.name
     if new_name == old_name:
-        return redirect(url_for('index'))
+        return _back()
 
     existing = ExpenseCategory.query.filter_by(name=new_name).first()
     if existing and existing.id != category.id:
@@ -1001,6 +1581,8 @@ def rename_expense_category(category_id):
                 expense_tracker.session.delete(subcategory)
             else:
                 subcategory.category_id = existing.id
+        # The category being merged into keeps its own budgets.
+        CategoryBudget.query.filter_by(category_id=category.id).delete()
         expense_tracker.session.delete(category)
         flash(f'Merged "{old_name}" into existing category "{new_name}".')
     else:
@@ -1011,7 +1593,7 @@ def rename_expense_category(category_id):
     ReviewRule.query.filter_by(category=old_name).update({'category': new_name})
 
     expense_tracker.session.commit()
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/delete_expense_category/<int:category_id>', methods=['POST'])
@@ -1020,12 +1602,14 @@ def delete_expense_category(category_id):
     in_use = Expense.query.filter_by(category=category.name).first() is not None
     if in_use:
         flash(f'"{category.name}" is used by existing expense entries - rename it instead, or edit those entries first.')
-        return redirect(url_for('index'))
+        return _back()
 
+    CategoryBudget.query.filter_by(category_id=category.id).delete()
+    ExpenseSubCategory.query.filter_by(category_id=category.id).delete()
     expense_tracker.session.delete(category)
     expense_tracker.session.commit()
     flash(f'Deleted category "{category.name}".')
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/rename_expense_subcategory/<int:subcategory_id>', methods=['POST'])
@@ -1036,11 +1620,11 @@ def rename_expense_subcategory(subcategory_id):
 
     if not new_name:
         flash('Name cannot be empty.')
-        return redirect(url_for('index'))
+        return _back()
 
     old_name = subcategory.name
     if new_name == old_name:
-        return redirect(url_for('index'))
+        return _back()
 
     # Uniqueness is scoped to the category, so only a subcategory under the same category collides.
     existing = ExpenseSubCategory.query.filter_by(category_id=subcategory.category_id, name=new_name).first()
@@ -1056,7 +1640,7 @@ def rename_expense_subcategory(subcategory_id):
     ReviewRule.query.filter_by(category=category.name, sub_category=old_name).update({'sub_category': new_name})
 
     expense_tracker.session.commit()
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/delete_expense_subcategory/<int:subcategory_id>', methods=['POST'])
@@ -1066,12 +1650,12 @@ def delete_expense_subcategory(subcategory_id):
     in_use = Expense.query.filter_by(category=category.name, sub_category=subcategory.name).first() is not None
     if in_use:
         flash(f'"{subcategory.name}" is used by existing expense entries - rename it instead, or edit those entries first.')
-        return redirect(url_for('index'))
+        return _back()
 
     expense_tracker.session.delete(subcategory)
     expense_tracker.session.commit()
     flash(f'Deleted subcategory "{subcategory.name}".')
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/rename_expense_place/<int:place_id>', methods=['POST'])
@@ -1081,11 +1665,11 @@ def rename_expense_place(place_id):
 
     if not new_name:
         flash('Name cannot be empty.')
-        return redirect(url_for('index'))
+        return _back()
 
     old_name = place.name
     if new_name == old_name:
-        return redirect(url_for('index'))
+        return _back()
 
     existing = ExpensePlace.query.filter_by(name=new_name).first()
     if existing and existing.id != place.id:
@@ -1099,7 +1683,7 @@ def rename_expense_place(place_id):
     ReviewRule.query.filter_by(place=old_name).update({'place': new_name})
 
     expense_tracker.session.commit()
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/delete_expense_place/<int:place_id>', methods=['POST'])
@@ -1108,12 +1692,12 @@ def delete_expense_place(place_id):
     in_use = Expense.query.filter_by(place=place.name).first() is not None
     if in_use:
         flash(f'"{place.name}" is used by existing expense entries - rename it instead, or edit those entries first.')
-        return redirect(url_for('index'))
+        return _back()
 
     expense_tracker.session.delete(place)
     expense_tracker.session.commit()
     flash(f'Deleted place "{place.name}".')
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/add_account', methods=['POST'])
@@ -1122,15 +1706,15 @@ def add_account():
     account_type = request.form.get('account_type')
     if not name or account_type not in ACCOUNT_TYPES:
         flash('Account name and a valid type are required.')
-        return redirect(url_for('index'))
+        return _back()
     if Account.query.filter_by(name=name).first():
         flash(f'"{name}" already exists.')
-        return redirect(url_for('index'))
+        return _back()
 
     expense_tracker.session.add(Account(name=name, account_type=account_type))
     expense_tracker.session.commit()
     flash(f'Added account "{name}".')
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/rename_account/<int:account_id>', methods=['POST'])
@@ -1139,9 +1723,9 @@ def rename_account(account_id):
     account = Account.query.get_or_404(account_id)
     if not new_name:
         flash('Name cannot be empty.')
-        return redirect(url_for('index'))
+        return _back()
     if new_name == account.name:
-        return redirect(url_for('index'))
+        return _back()
 
     existing = Account.query.filter_by(name=new_name).first()
     if existing:
@@ -1150,7 +1734,7 @@ def rename_account(account_id):
         if (PlaidAccount.query.filter_by(account_id=account.id).first()
                 and PlaidAccount.query.filter_by(account_id=existing.id).first()):
             flash(f'"{account.name}" and "{new_name}" are both synced from Plaid, so they can\'t be merged.')
-            return redirect(url_for('index'))
+            return _back()
         target_months = {b.date for b in AccountBalance.query.filter_by(account_id=existing.id)}
         for b in AccountBalance.query.filter_by(account_id=account.id).all():
             if b.date in target_months:
@@ -1161,12 +1745,12 @@ def rename_account(account_id):
         expense_tracker.session.delete(account)
         expense_tracker.session.commit()
         flash(f'Merged "{account.name}" into "{new_name}".')
-        return redirect(url_for('index'))
+        return _back()
 
     account.name = new_name
     expense_tracker.session.commit()
     flash(f'Renamed account to "{new_name}".')
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/delete_account/<int:account_id>', methods=['POST'])
@@ -1177,7 +1761,7 @@ def delete_account(account_id):
     expense_tracker.session.delete(account)
     expense_tracker.session.commit()
     flash(f'Deleted account "{account.name}"' + (f' and its {removed} recorded balance(s).' if removed else '.'))
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/update_month_balances', methods=['POST'])
@@ -1186,7 +1770,7 @@ def update_month_balances():
     month_date = _parse_month(request.form.get('month'))
     if month_date is None:
         flash('Pick a valid month.')
-        return redirect(url_for('index'))
+        return _back()
 
     for row in AccountBalance.query.filter_by(date=month_date).all():
         raw = request.form.get(f'balance_{row.account_id}')
@@ -1200,11 +1784,11 @@ def update_month_balances():
             row.balance = float(raw)
         except ValueError:
             flash('Balances must be numbers.')
-            return redirect(url_for('index'))
+            return _back()
 
     expense_tracker.session.commit()
     flash(f'Updated balances for {month_date.strftime("%B %Y")}.')
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/delete_month_balances', methods=['POST'])
@@ -1212,12 +1796,12 @@ def delete_month_balances():
     month_date = _parse_month(request.form.get('month'))
     if month_date is None:
         flash('Pick a valid month.')
-        return redirect(url_for('index'))
+        return _back()
 
     removed = AccountBalance.query.filter_by(date=month_date).delete()
     expense_tracker.session.commit()
     flash(f'Deleted {removed} balance(s) for {month_date.strftime("%B %Y")}.')
-    return redirect(url_for('index'))
+    return _back()
 
 
 @app.route('/save_balances', methods=['POST'])
@@ -1225,7 +1809,7 @@ def save_balances():
     month_date = _parse_month(request.form.get('month'))
     if month_date is None:
         flash('Pick a valid month.')
-        return redirect(url_for('index'))
+        return _back()
 
     saved = 0
     for account in Account.query.all():
@@ -1236,7 +1820,7 @@ def save_balances():
             balance = float(raw)
         except ValueError:
             flash(f'Balance for "{account.name}" must be a number.')
-            return redirect(url_for('index'))
+            return _back()
 
         existing = AccountBalance.query.filter_by(account_id=account.id, date=month_date).first()
         if existing:
@@ -1247,7 +1831,7 @@ def save_balances():
 
     expense_tracker.session.commit()
     flash(f'Saved {saved} balance(s) for {month_date.strftime("%B %Y")}.')
-    return redirect(url_for('index'))
+    return _back()
 
 
 # Validated categorical hues (dark-mode steps, checked against this app's card
@@ -1296,9 +1880,8 @@ def _breakdown_rows(totals):
 
 @app.route('/breakdown')
 def breakdown():
-    # The breakdown page merged into the single dashboard view - keep old links/bookmarks working.
-    # There's no single-month view anymore, so land on the whole year the old link pointed at.
-    args = {'view': 'monthly'}
+    # The breakdown page merged into the dashboard - keep old links/bookmarks working.
+    args = {'view': 'year'}
     year = request.args.get('year', type=int)
     if year:
         args['year'] = year
@@ -1308,3 +1891,4 @@ def breakdown():
 # Imported last: they register routes on `app` and import the models defined above.
 import plaid_sync  # noqa: E402
 import review  # noqa: E402
+import tags  # noqa: E402

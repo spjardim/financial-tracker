@@ -1,0 +1,111 @@
+{% extends 'base.html' %}
+{% block title %}{{ tag.name }} &middot; Tags &middot; Finances{% endblock %}
+{% block content %}
+    <div class="card" style="margin-top: 20px;">
+        <a class="breakdown-back tag-back" href="{{ url_for('tags_index') }}">&lsaquo; All tags</a>
+        <div class="net-worth-header">
+            <div>
+                <h2><span class="tag-chip tag-chip-large">{{ tag.name }}</span></h2>
+                <div class="breakdown-total">
+                    {% if expenses %}
+                        {{ expenses|length }} expense{{ '' if expenses|length == 1 else 's' }} &middot;
+                        {{ first.strftime('%b %-d, %Y') }}{% if last.date() != first.date() %} &ndash; {{ last.strftime('%b %-d, %Y') }}{% endif %}
+                    {% else %}
+                        Nothing tagged yet
+                    {% endif %}
+                </div>
+            </div>
+            <div class="stat-tile tag-total">
+                <div class="stat-label">Total</div>
+                <div class="stat-value negative">{{ total|money }}</div>
+            </div>
+        </div>
+
+        {% if category_rows %}
+            <div class="breakdown-list tag-breakdown">
+                {% for row in category_rows %}
+                    <div class="breakdown-row">
+                        <div class="breakdown-row-label" title="{{ row.label }}">
+                            <span class="breakdown-row-label-text">{{ row.label }}</span>
+                        </div>
+                        <div class="breakdown-bar-track">
+                            <div class="breakdown-bar-fill expense" style="width: {{ row.bar_pct }}%;"></div>
+                        </div>
+                        <div class="breakdown-row-value">
+                            <strong>{{ row.amount|money }}</strong>
+                            {{ '%.0f'|format(row.pct_of_total) }}%
+                        </div>
+                    </div>
+                {% endfor %}
+            </div>
+        {% endif %}
+    </div>
+
+    <div class="card" style="margin-top: 20px;">
+        <h2>Tag a date range</h2>
+        <div class="breakdown-total">Pick the dates of a trip or project, then untick anything that wasn't part of it.</div>
+        <form method="get" action="{{ url_for('tag_detail', tag_id=tag.id) }}" class="tag-range">
+            <label>From <input type="date" name="start" value="{{ start.strftime('%Y-%m-%d') if start else '' }}" required></label>
+            <label>To <input type="date" name="end" value="{{ end.strftime('%Y-%m-%d') if end else '' }}" required></label>
+            <button type="submit">Show expenses</button>
+        </form>
+        {% if candidates is not none %}
+            {% if candidates %}
+                <form method="post" action="{{ url_for('tag_add_expenses', tag_id=tag.id) }}">
+                    <div class="tag-candidates">
+                        {% for e in candidates %}
+                            <label class="tag-candidate">
+                                <input type="checkbox" name="expense_id" value="{{ e.id }}" checked>
+                                <span class="tag-candidate-main">
+                                    <strong>{{ e.place or e.description or e.category }}</strong>
+                                    <span class="entry-meta">{{ e.date.strftime('%b %-d') }} &middot; {{ e.category }}{% if e.sub_category and e.sub_category != 'Misc' %} &rsaquo; {{ e.sub_category }}{% endif %}</span>
+                                </span>
+                                <span class="entry-amount negative">{{ e.net_amount|money }}</span>
+                            </label>
+                        {% endfor %}
+                    </div>
+                    <button type="submit" class="add-btn">Tag checked as "{{ tag.name }}"</button>
+                </form>
+            {% else %}
+                <p class="empty-state">No untagged expenses between those dates.</p>
+            {% endif %}
+        {% endif %}
+    </div>
+
+    <div class="card" style="margin-top: 20px;">
+        <h2>Expenses</h2>
+        {% for e in expenses %}
+            <div class="entry-row">
+                <div>
+                    <strong>{{ e.category }}{% if e.sub_category %} &rsaquo; {{ e.sub_category }}{% endif %}</strong>
+                    <div class="entry-meta">
+                        {{ e.date.strftime('%b %d, %Y') }}
+                        {% if e.place %} &middot; {{ e.place }}{% endif %}
+                        {% if e.description %} &middot; {{ e.description }}{% endif %}
+                    </div>
+                </div>
+                <div class="entry-trailing">
+                    <div class="entry-amount negative">{{ e.net_amount|money }}</div>
+                    <div class="entry-actions">
+                        <form method="post" action="{{ url_for('tag_remove_expense', tag_id=tag.id, expense_id=e.id) }}" class="row-action-form">
+                            <button type="submit" class="row-action danger" title="Remove from this tag (the expense stays)" aria-label="Remove from tag">&#10005;</button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        {% else %}
+            <p class="empty-state">Nothing tagged yet. Tag a date range above, or add the tag to expenses on the dashboard or in Review.</p>
+        {% endfor %}
+    </div>
+
+    <div class="card tag-manage" style="margin-top: 20px;">
+        <form method="post" action="{{ url_for('tag_rename', tag_id=tag.id) }}" class="tag-create">
+            <input type="text" name="name" value="{{ tag.name }}" maxlength="50" required aria-label="Tag name">
+            <button type="submit">Rename</button>
+        </form>
+        <form method="post" action="{{ url_for('tag_delete', tag_id=tag.id) }}"
+              onsubmit='return confirm({{ ("Delete the tag " ~ tag.name ~ "? The expenses themselves stay.")|tojson }});'>
+            <button type="submit" class="btn-danger">Delete tag</button>
+        </form>
+    </div>
+{% endblock %}

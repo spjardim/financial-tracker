@@ -999,12 +999,8 @@
         .review-group {
             display: contents;
         }
-        .review-group[hidden],
-        .review-hours[hidden] {
+        .review-group[hidden] {
             display: none;
-        }
-        .review-hours {
-            display: contents;
         }
         .review-fields input,
         .review-fields select {
@@ -1027,7 +1023,10 @@
         .review-fields select[name="action"] {
             width: 140px;
         }
-        .review-fields input[name="category"] {
+        .review-fields [name="tags"] {
+            width: 150px;
+        }
+        .review-fields [name="category"] {
             width: 190px;
         }
         .review-fields input[type="number"] {
@@ -1054,8 +1053,585 @@
         .review-hint.unsure {
             color: #c98500;
         }
+        .review-budget {
+            margin-top: 6px;
+            font-size: 12px;
+            color: var(--text-muted);
+            font-variant-numeric: tabular-nums;
+            white-space: pre-wrap;
+        }
+        .review-budget.over {
+            color: var(--text-negative);
+        }
         .review-recent .entry-row {
             padding: 8px 0;
+        }
+
+        /* Period nav arrows are links now; match the old button look. */
+        a.period-nav-btn,
+        span.period-nav-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid var(--border-strong);
+            background: var(--surface-card-alt);
+            color: var(--text-primary);
+            text-decoration: none;
+            transition: border-color 0.15s ease, box-shadow 0.15s ease;
+        }
+        a.period-nav-btn:hover,
+        a.period-nav-btn:focus-visible {
+            border-color: var(--accent);
+            box-shadow: 0 0 16px var(--accent-glow);
+            outline: none;
+        }
+        span.period-nav-btn.disabled {
+            opacity: 0.3;
+        }
+        a.month-label {
+            text-decoration: none;
+        }
+        a.month-label:hover,
+        a.month-label:focus-visible {
+            color: var(--accent);
+            outline: none;
+        }
+        .month-group.selected .month-label {
+            color: var(--accent);
+            font-weight: 700;
+        }
+        .chart-table a {
+            color: inherit;
+            text-decoration: none;
+        }
+        .chart-table a:hover {
+            color: var(--accent);
+        }
+        .sr-only {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip: rect(0 0 0 0);
+            white-space: nowrap;
+        }
+
+        /* Budget meter list: a name, a bar and a figure per row. The fill carries the state;
+           its track is a faint step of the same color so the state reads across the whole bar. */
+        .budget-card {
+            --status-ok: var(--accent);
+            --status-warn: #fbb315;
+            --status-over: #dc3c3d;
+        }
+        .budget-list {
+            display: flex;
+            flex-direction: column;
+        }
+        .budget-row {
+            display: grid;
+            grid-template-columns: minmax(150px, 1fr) minmax(160px, 2.2fr) minmax(150px, auto);
+            align-items: center;
+            column-gap: 20px;
+            padding: 12px 0;
+            border-bottom: 1px solid var(--border-hairline);
+        }
+        .budget-row:last-child {
+            border-bottom: none;
+        }
+        .budget-row-total {
+            padding-top: 4px;
+            border-bottom-color: var(--border-strong);
+        }
+        .budget-row-total .budget-name {
+            font-weight: 700;
+        }
+        .budget-name {
+            font-weight: 600;
+            font-size: 15px;
+            color: var(--text-primary);
+        }
+        button.budget-name {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 0;
+            background: none;
+            border: none;
+            box-shadow: none;
+            font-weight: 600;
+            font-size: 15px;
+        }
+        button.budget-name:hover {
+            color: var(--accent);
+            box-shadow: none;
+        }
+        button.budget-name:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+            box-shadow: none;
+        }
+        .budget-expand .drill-hint,
+        .matrix-toggle .drill-hint {
+            margin-left: 0;
+            transition: transform 0.15s ease;
+        }
+        .budget-expand[aria-expanded="true"] .drill-hint,
+        .matrix-toggle[aria-expanded="true"] .drill-hint {
+            transform: rotate(90deg);
+        }
+        .budget-meter {
+            --meter-color: var(--status-ok);
+            position: relative;
+            height: 10px;
+            border-radius: 5px;
+            background: color-mix(in srgb, var(--meter-color) 16%, transparent);
+            cursor: default;
+        }
+        .budget-meter:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 3px;
+        }
+        .budget-meter.budget-warn { --meter-color: var(--status-warn); }
+        .budget-meter.budget-over { --meter-color: var(--status-over); }
+        .budget-meter-fill {
+            height: 100%;
+            border-radius: 5px;
+            background: var(--meter-color);
+        }
+        .budget-pace,
+        .budget-pace-swatch {
+            width: 2px;
+            background: var(--text-primary);
+            border-radius: 1px;
+        }
+        .budget-pace {
+            position: absolute;
+            top: -4px;
+            bottom: -4px;
+            margin-left: -1px;
+            box-shadow: 0 0 0 2px var(--surface-card);
+        }
+        .budget-pace-swatch {
+            display: inline-block;
+            height: 14px;
+            vertical-align: middle;
+            margin-right: 6px;
+        }
+        .budget-figure {
+            text-align: right;
+            font-size: 13px;
+            color: var(--text-secondary);
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+        .budget-figure strong {
+            font-size: 15px;
+            color: var(--text-primary);
+        }
+        .budget-status {
+            margin-top: 2px;
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+        .budget-status-warn { color: var(--status-warn); }
+        .budget-status-over { color: var(--text-negative); font-weight: 600; }
+        .budget-subs {
+            grid-column: 1 / -1;
+            list-style: none;
+            margin: 10px 0 0;
+            padding: 0 0 0 18px;
+            font-size: 13px;
+            color: var(--text-secondary);
+        }
+        .budget-subs li {
+            display: flex;
+            justify-content: space-between;
+            padding: 3px 0;
+            font-variant-numeric: tabular-nums;
+        }
+        .budget-legend {
+            margin-top: 12px;
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+        .budget-row-unbudgeted .budget-figure {
+            grid-column: -2;
+        }
+        .budget-section-title {
+            margin-top: 24px;
+        }
+        .budget-per-day {
+            color: var(--text-primary);
+        }
+        .budget-editor {
+            display: grid;
+            grid-template-columns: auto 120px 110px 1fr;
+            align-items: center;
+            gap: 8px 12px;
+            margin-top: 12px;
+            max-height: 55vh;
+            overflow-y: auto;
+        }
+        .budget-editor label {
+            margin: 0;
+            font-size: 14px;
+            color: var(--text-primary);
+        }
+        .budget-hint {
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+        .budget-editor-total {
+            margin-top: 14px;
+            font-size: 14px;
+            color: var(--text-secondary);
+        }
+        dialog#set-budgets {
+            max-width: 720px;
+        }
+        .budget-editor select {
+            padding: 8px 6px;
+        }
+
+        /* Search + export above the income/expense lists */
+        .list-tools {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 10px 0 6px;
+        }
+        .list-search {
+            flex: 1;
+            min-width: 0;
+            padding: 6px 10px;
+            background: var(--surface-card-alt);
+            border: 1px solid var(--border-hairline);
+            border-radius: 6px;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 13px;
+        }
+        .list-search:focus {
+            outline: none;
+            border-color: var(--accent);
+            box-shadow: 0 0 0 3px var(--accent-soft);
+        }
+        .list-summary {
+            font-size: 12px;
+            color: var(--text-secondary);
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+        .list-export {
+            font-size: 12px;
+            color: var(--text-secondary);
+            text-decoration: none;
+            border: 1px solid var(--border-strong);
+            border-radius: 6px;
+            padding: 4px 8px;
+        }
+        .list-export:hover {
+            color: var(--accent);
+            border-color: var(--accent);
+        }
+        .entry-row[hidden] {
+            display: none;
+        }
+
+        .quick-add {
+            display: flex;
+            gap: 8px;
+        }
+        .quick-add button {
+            padding: 6px 12px;
+        }
+
+        /* Net worth accounts */
+        .account-source {
+            margin-left: 8px;
+            font-size: 11px;
+            padding: 1px 6px;
+            border-radius: 4px;
+            border: 1px solid var(--border-strong);
+            color: var(--text-muted);
+            vertical-align: middle;
+        }
+        .account-source.synced {
+            color: var(--text-secondary);
+        }
+        .account-due {
+            color: #fbb315;
+            font-weight: 600;
+        }
+        .account-row {
+            padding: 10px 0;
+        }
+        .synced-balances {
+            margin-top: 16px;
+            font-size: 13px;
+        }
+        .synced-balances summary {
+            cursor: pointer;
+            color: var(--text-secondary);
+        }
+
+        /* Tags */
+        .tag-chip {
+            display: inline-block;
+            padding: 1px 8px;
+            border-radius: 999px;
+            border: 1px solid rgba(34, 211, 238, 0.35);
+            background: var(--accent-soft);
+            color: var(--accent);
+            font-size: 12px;
+            font-weight: 600;
+            text-decoration: none;
+            white-space: nowrap;
+        }
+        a.tag-chip:hover {
+            border-color: var(--accent);
+        }
+        .tag-chip-large {
+            font-size: 20px;
+            padding: 2px 14px;
+        }
+        .entry-tags {
+            display: inline-flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            margin-left: 6px;
+            vertical-align: middle;
+        }
+        .tag-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            padding: 12px 0;
+            border-bottom: 1px solid var(--border-hairline);
+            text-decoration: none;
+            color: inherit;
+        }
+        .tag-row:hover .tag-chip {
+            border-color: var(--accent);
+        }
+        .tag-create {
+            display: flex;
+            gap: 8px;
+        }
+        .tag-create input,
+        .tag-range input {
+            padding: 8px 10px;
+            background: var(--surface-card-alt);
+            border: 1px solid var(--border-hairline);
+            border-radius: 6px;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 14px;
+        }
+        .tag-back {
+            display: inline-block;
+            text-decoration: none;
+            border: 1px solid var(--border-strong);
+            border-radius: 6px;
+            margin-bottom: 12px;
+        }
+        .tag-total {
+            flex: 0 0 auto;
+            text-align: right;
+        }
+        .tag-breakdown {
+            margin-top: 8px;
+        }
+        .tag-range {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 12px;
+            margin: 14px 0;
+            font-size: 14px;
+            color: var(--text-secondary);
+        }
+        .tag-candidates {
+            display: flex;
+            flex-direction: column;
+            margin-bottom: 14px;
+        }
+        .tag-candidate {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 8px 0;
+            border-bottom: 1px solid var(--border-hairline);
+            cursor: pointer;
+        }
+        .tag-candidate input {
+            width: 16px;
+            height: 16px;
+            accent-color: var(--accent);
+        }
+        .tag-candidate-main {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+        }
+        .tag-manage {
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .tag-combobox {
+            position: relative;
+        }
+
+        /* Category x month grid */
+        .matrix-scroll {
+            overflow-x: auto;
+            margin-top: 12px;
+        }
+        .matrix-table {
+            width: auto;
+            min-width: 100%;
+            margin-top: 0;
+            font-size: 13px;
+            white-space: nowrap;
+        }
+        .matrix-table th[scope="row"] {
+            font-size: 13px;
+            font-weight: 600;
+            text-transform: none;
+            letter-spacing: 0;
+            color: var(--text-primary);
+        }
+        .matrix-table .num {
+            text-align: right;
+        }
+        .matrix-table th,
+        .matrix-table td {
+            padding: 6px 7px;
+        }
+        /* Keep the category names in view while the months scroll sideways. */
+        .matrix-table th:first-child {
+            position: sticky;
+            left: 0;
+            z-index: 1;
+            background: var(--surface-card);
+            box-shadow: 1px 0 0 var(--border-hairline);
+        }
+        .matrix-table tfoot th,
+        .matrix-table tfoot td {
+            font-weight: 700;
+            border-top: 1px solid var(--border-strong);
+            border-bottom: none;
+        }
+        /* Total / Avg / Budget stay pinned on the right while the months scroll. */
+        .matrix-table .sum-total,
+        .matrix-table .sum-avg,
+        .matrix-table .sum-budget,
+        .matrix-table .sum-budget-avg {
+            position: sticky;
+            z-index: 1;
+            background: var(--surface-card);
+            box-sizing: border-box;
+        }
+        .matrix-table .sum-total { width: 90px; min-width: 90px; right: 76px; box-shadow: -1px 0 0 var(--border-strong); }
+        .matrix-table .sum-avg { width: 76px; min-width: 76px; right: 0; }
+        .matrix-table .sum-budget { width: 84px; min-width: 84px; right: 162px; }
+        .matrix-table .sum-budget-avg { width: 86px; min-width: 86px; right: 0; }
+        .matrix-table.with-budget .sum-total { right: 246px; }
+        .matrix-table.with-budget .sum-avg { right: 86px; box-shadow: -1px 0 0 var(--border-hairline); }
+        .matrix-table td.matrix-budget-col { color: var(--text-secondary); }
+        /* On a phone there's no room to pin them; they scroll with the months instead. */
+        @media (max-width: 700px) {
+            .matrix-table .sum-total,
+            .matrix-table .sum-avg,
+            .matrix-table .sum-budget,
+            .matrix-table .sum-budget-avg {
+                position: static;
+            }
+        }
+
+        .matrix-section th,
+        .matrix-section td {
+            padding-top: 14px;
+            font-size: 11px !important;
+            font-weight: 700 !important;
+            letter-spacing: 0.06em !important;
+            text-transform: uppercase !important;
+            color: var(--text-muted) !important;
+            border-bottom: 1px solid var(--border-hairline);
+        }
+        .matrix-total-row th,
+        .matrix-total-row td {
+            font-weight: 700;
+            border-top: 1px solid var(--border-strong);
+        }
+        .matrix-table tfoot tr:first-child th,
+        .matrix-table tfoot tr:first-child td {
+            border-top: 2px solid var(--border-strong);
+            font-size: 14px;
+        }
+        .matrix-rate-row th,
+        .matrix-rate-row td {
+            font-weight: 400 !important;
+            color: var(--text-secondary);
+            border-top: none !important;
+        }
+        .matrix-muted {
+            color: var(--text-muted) !important;
+            font-weight: 400 !important;
+        }
+        .matrix-cell {
+            background: rgba(34, 211, 238, calc(var(--heat, 0) * 0.3));
+        }
+        .matrix-cell:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: -2px;
+        }
+        .matrix-zero,
+        .matrix-future {
+            color: var(--text-muted) !important;
+        }
+        .matrix-strong {
+            font-weight: 700;
+        }
+        .matrix-subrow th[scope="row"] {
+            padding-left: 26px;
+            font-weight: 400;
+            color: var(--text-secondary);
+        }
+        .matrix-subrow td {
+            color: var(--text-secondary);
+        }
+        .matrix-toggle {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 0;
+            background: none;
+            border: none;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        .matrix-toggle:hover {
+            color: var(--accent);
+            box-shadow: none;
+        }
+        .over-mark {
+            color: var(--text-negative);
+            font-size: 10px;
+        }
+
+        @media (max-width: 700px) {
+            .budget-row {
+                grid-template-columns: 1fr auto;
+                row-gap: 8px;
+            }
+            .budget-row .budget-meter {
+                grid-column: 1 / -1;
+                grid-row: 2;
+            }
         }
     </style>
     {% block head %}{% endblock %}
@@ -1066,6 +1642,10 @@
         <a class="brand" href="{{ url_for('index') }}">Finances</a>
         <div class="view-toggle">
             <a class="view-toggle-btn {{ 'active' if active_page == 'dashboard' else '' }}" href="{{ url_for('index') }}">Dashboard</a>
+            <a class="view-toggle-btn {{ 'active' if active_page == 'net_worth' else '' }}" href="{{ url_for('net_worth') }}" {% if balance_reminder_count %}title="{{ balance_reminder_count }} manual account(s) due for a balance update"{% endif %}>
+                Net Worth{% if balance_reminder_count %} <span class="nav-badge">{{ balance_reminder_count }}</span>{% endif %}
+            </a>
+            <a class="view-toggle-btn {{ 'active' if active_page == 'tags' else '' }}" href="{{ url_for('tags_index') }}">Tags</a>
             <a class="view-toggle-btn {{ 'active' if active_page == 'review' else '' }}" href="{{ url_for('review') }}">
                 Review{% if review_count %} <span class="nav-badge">{{ review_count }}</span>{% endif %}
             </a>
@@ -1133,6 +1713,52 @@
         input.value = '';
         document.getElementById(rowId).hidden = true;
     }
+</script>
+<script>
+    // Tag fields take comma-separated tags; suggest existing ones for the tag being typed.
+    const ALL_TAGS = {{ (all_tag_names or [])|tojson }};
+
+    function attachTagInput(input) {
+        const wrap = document.createElement('div');
+        wrap.className = 'combobox tag-combobox';
+        input.parentNode.insertBefore(wrap, input);
+        wrap.appendChild(input);
+        const list = document.createElement('div');
+        list.className = 'combobox-options';
+        list.hidden = true;
+        wrap.appendChild(list);
+
+        const parts = () => input.value.split(',');
+        function render() {
+            const all = parts();
+            const typed = all[all.length - 1].trim().toLowerCase();
+            const used = new Set(all.slice(0, -1).map((p) => p.trim().toLowerCase()));
+            const matches = ALL_TAGS
+                .filter((t) => !used.has(t.toLowerCase()) && (!typed || t.toLowerCase().includes(typed)) && t.toLowerCase() !== typed)
+                .slice(0, 8);
+            list.innerHTML = '';
+            matches.forEach((name) => {
+                const item = document.createElement('div');
+                item.className = 'combobox-option';
+                item.textContent = name;
+                item.onmousedown = (event) => { event.preventDefault(); choose(name); };
+                list.appendChild(item);
+            });
+            list.hidden = matches.length === 0;
+        }
+        function choose(name) {
+            const all = parts();
+            all[all.length - 1] = name;
+            input.value = all.map((p) => p.trim()).filter(Boolean).join(', ') + ', ';
+            list.hidden = true;
+            input.focus();
+        }
+        input.addEventListener('input', render);
+        input.addEventListener('focus', render);
+        input.addEventListener('blur', () => { list.hidden = true; });
+        input.addEventListener('keydown', (event) => { if (event.key === 'Escape') list.hidden = true; });
+    }
+    document.querySelectorAll('input[data-tag-input]').forEach(attachTagInput);
 </script>
 {% block scripts %}{% endblock %}
 </body>

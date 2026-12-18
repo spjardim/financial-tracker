@@ -10,15 +10,69 @@ from flask import flash, redirect, render_template, request, url_for
 from app import (
     app, expense_tracker as db, Account, BankTransaction, Expense, ExpenseCategory, ExpensePlace,
     ExpenseSubCategory, Income, IncomeSource, PlaidAccount, PlaidCategoryMap, Reimbursement, ReviewRule,
-    INCOME_ENTRY_TYPES, INCOME_ENTRY_TYPE_LABELS, INCOME_SHIFTS,
+    budget_spending, set_tags,
 )
 
-# Card payments, transfers between your own accounts, loan payments: money moving, not spent or earned.
+# Card payments and transfers between your own accounts: money moving, not spent or earned. Other
+# loan payments (student loan, car, personal) are spending against the budget - see _is_money_movement.
 MONEY_MOVEMENT_CATEGORIES = {'TRANSFER_IN', 'TRANSFER_OUT', 'LOAN_PAYMENTS'}
 TRUSTED_CONFIDENCE = {'VERY_HIGH', 'HIGH'}
 PAYBACK_LOOKBACK_DAYS = 365
 RECENTLY_REVIEWED_LIMIT = 30
 CENT = 0.005
+
+# Where a Plaid category lands among the user's own categories when they haven't filed one like it
+# before (after that, their own choice is remembered). Keywords are matched against Plaid's detailed
+# category, which starts with its primary one, so this works across versions of Plaid's category
+# list. First match wins; if the category it points to doesn't exist (renamed or deleted), the line
+# is left for the user to pick rather than inventing a new category. The subcategory is only used
+# if the user has it under that category.
+PLAID_CATEGORY_HOMES = [
+    ('STUDENT_LOAN', 'Debt', 'Student Loans'),
+    ('CAR_PAYMENT', 'Debt', 'Car Loan'),
+    ('PERSONAL_LOAN', 'Debt', 'Personal Loan'),
+    ('MORTGAGE', 'Debt', 'Mortgage'),
+    ('LOAN_PAYMENTS', 'Debt', None),
+    ('AUTOMOTIVE', 'Transport', 'Car Maintenance'),
+    ('INSURANCE', 'Living', 'Insurance'),
+    ('GROCER', 'Food', 'Groceries'),
+    ('COFFEE', 'Food', 'Coffee'),
+    ('BEER', 'Food', 'Bars'),
+    ('LIQUOR', 'Food', 'Bars'),
+    ('RESTAURANT', 'Food', 'Restaurants'),
+    ('FAST_FOOD', 'Food', 'Restaurants'),
+    ('FOOD', 'Food', None),
+    ('GAS_AND_ELECTRIC', 'Living', 'Utilities'),
+    ('TAXI', 'Transport', 'Rideshare'),
+    ('RIDE_SHARE', 'Transport', 'Rideshare'),
+    ('PARKING', 'Transport', 'Parking'),
+    ('PUBLIC_TRANSIT', 'Transport', 'Public Transit'),
+    ('TRANSPORTATION_GAS', 'Transport', 'Gas'),
+    ('FUEL', 'Transport', 'Gas'),
+    ('TRANSPORT', 'Transport', None),
+    ('INTERNET', 'Living', 'Internet'),
+    ('CABLE', 'Living', 'Internet'),
+    ('TELEPHONE', 'Living', 'Phone'),
+    ('UTILITIES_RENT', 'Living', 'Rent'),
+    ('RENT_AND_UTILITIES', 'Living', 'Utilities'),
+    ('HOME_IMPROVEMENT', 'Living', 'Household'),
+    ('GENERAL_SERVICES', 'Living', None),
+    ('BANK_FEES', 'Living', None),
+    ('GYM', 'Health', 'Gym'),
+    ('FITNESS', 'Health', 'Gym'),
+    ('PHARMAC', 'Health', 'Pharmacy'),
+    ('PERSONAL_CARE', 'Health', 'Personal Care'),
+    ('MEDICAL', 'Health', 'Medical'),
+    ('HEALTH', 'Health', 'Medical'),
+    ('CLOTHING', 'Shopping', 'Clothes'),
+    ('ELECTRONICS', 'Shopping', 'Electronics'),
+    ('GIFT', 'Shopping', 'Gifts'),
+    ('MERCHANDISE', 'Shopping', None),
+    ('FLIGHT', 'Travel', 'Flights'),
+    ('LODGING', 'Travel', 'Lodging'),
+    ('TRAVEL', 'Travel', None),
+    ('ENTERTAINMENT', 'Fun', 'Entertainment'),
+]
 
 
 class ReviewError(Exception):
@@ -35,6 +89,7 @@ def review():
     context = _suggestion_context()
     account_names = _account_names()
     rows = []
+    budget_months = {}
     for line in BankTransaction.query.filter_by(status='new').order_by(BankTransaction.date.desc(), BankTransaction.id.desc()):
         suggestion = _suggest(line, context)
         rows.append({
@@ -42,17 +97,15 @@ def review():
             'suggestion': suggestion,
             'account': account_names.get(line.plaid_account_id, 'Untracked account'),
             'ready': _ready(suggestion),
+            'month': line.date.strftime('%Y-%m'),
         })
+        if line.amount > 0 and rows[-1]['month'] not in budget_months:
+            budget_months[rows[-1]['month']] = budget_spending(datetime.datetime(line.date.year, line.date.month, 1))
 
     recent = (BankTransaction.query.filter(BankTransaction.status != 'new', BankTransaction.reviewed_at.isnot(None))
               .order_by(BankTransaction.reviewed_at.desc()).limit(RECENTLY_REVIEWED_LIMIT).all())
 
-    categories = ExpenseCategory.query.order_by(ExpenseCategory.name).all()
-    subcategories_by_category = {c.name: [] for c in categories}
-    category_names_by_id = {c.id: c.name for c in categories}
-    for s in ExpenseSubCategory.query.order_by(ExpenseSubCategory.name):
-        if s.category_id in category_names_by_id:
-            subcategories_by_category[category_names_by_id[s.category_id]].append(s.name)
+    subcategories_by_category = context['categories']
 
     return render_template(
         'review.html',
@@ -61,14 +114,12 @@ def review():
         ready_count=sum(1 for r in rows if r['ready']),
         recent=[{'line': line, 'outcome': _describe_outcome(line), 'account': account_names.get(line.plaid_account_id, '')}
                 for line in recent],
-        category_names=[c.name for c in categories],
+        category_names=sorted(subcategories_by_category),
+        budget_months=budget_months,
         subcategories_by_category=subcategories_by_category,
         place_names=[p.name for p in ExpensePlace.query.order_by(ExpensePlace.name)],
         source_names=[s.name for s in IncomeSource.query.order_by(IncomeSource.name)],
         expense_choices=[{'id': e.id, 'label': _expense_label(e)} for e in context['payback_candidates']],
-        income_entry_types=INCOME_ENTRY_TYPES,
-        income_entry_type_labels=INCOME_ENTRY_TYPE_LABELS,
-        income_shifts=INCOME_SHIFTS,
     )
 
 
@@ -82,10 +133,9 @@ def review_file(line_id):
     try:
         action = form.get('action')
         if action == 'expense':
-            _file_expense(line, form.get('category'), form.get('sub_category'), form.get('place'))
+            _file_expense(line, form.get('category'), form.get('sub_category'), form.get('place'), form.get('tags'))
         elif action == 'income':
-            _file_income(line, form.get('income_source'), form.get('income_type'), form.get('amount'),
-                         form.get('shift'), form.get('scheduled_hours'), form.get('extra_hours'))
+            _file_income(line, form.get('income_source'))
         elif action == 'payback':
             _file_payback(line, form.get('expense_id', type=int))
         elif action == 'ignore':
@@ -113,7 +163,7 @@ def review_approve_all():
             if suggestion['action'] == 'expense':
                 _file_expense(line, suggestion['category'], suggestion['sub_category'], suggestion['place'])
             elif suggestion['action'] == 'income':
-                _file_income(line, suggestion['income_source'], suggestion['income_type'], None, None, None, None)
+                _file_income(line, suggestion['income_source'])
             else:
                 _file_ignore(line)
         except ReviewError:
@@ -163,7 +213,14 @@ def _suggestion_context():
         e for e in Expense.query.filter(Expense.date >= since).order_by(Expense.date.desc(), Expense.id.desc())
         if e.net_amount > CENT
     ]
+    categories = ExpenseCategory.query.order_by(ExpenseCategory.name).all()
+    subcategories = {c.name: [] for c in categories}
+    names_by_id = {c.id: c.name for c in categories}
+    for sub in ExpenseSubCategory.query.order_by(ExpenseSubCategory.name):
+        if sub.category_id in names_by_id:
+            subcategories[names_by_id[sub.category_id]].append(sub.name)
     return {
+        'categories': subcategories,
         'rules': {r.key: r for r in ReviewRule.query.all()},
         'category_map': {m.pfc_detailed: (m.category, m.sub_category) for m in PlaidCategoryMap.query.all()},
         'payback_candidates': candidates,
@@ -175,24 +232,23 @@ def _suggest(line, context):
     (Plaid was confident), or 'unsure' (Plaid's low-confidence guess - never auto-approved)."""
     money_out = line.amount > 0
     suggestion = {'action': 'ignore', 'category': None, 'sub_category': None, 'place': line.merchant_name,
-                  'income_source': None, 'income_type': None, 'expense_id': None, 'basis': 'plaid'}
+                  'income_source': None, 'expense_id': None, 'basis': 'plaid'}
 
     rule = context['rules'].get(_rule_key(line))
     if rule:
         suggestion.update(action=rule.action, category=rule.category, sub_category=rule.sub_category,
-                          place=rule.place or line.merchant_name, income_source=rule.income_source,
-                          income_type=rule.income_type, basis='rule')
+                          place=rule.place or line.merchant_name, income_source=rule.income_source, basis='rule')
         return suggestion
 
     confident = line.pfc_confidence in TRUSTED_CONFIDENCE
-    if line.pfc_primary in MONEY_MOVEMENT_CATEGORIES:
+    if _is_money_movement(line):
         suggestion['basis'] = 'plaid' if confident else 'unsure'
     elif money_out:
-        category, sub_category = _category_for(line, context['category_map'])
+        category, sub_category = _category_for(line, context['category_map'], context['categories'])
         suggestion.update(action='expense', category=category, sub_category=sub_category,
-                          basis='plaid' if confident else 'unsure')
+                          basis='plaid' if confident and category else 'unsure')
     elif line.pfc_primary == 'INCOME':
-        suggestion.update(action='income', income_type='shift_pay' if 'WAGES' in (line.pfc_detailed or '') else 'other')
+        suggestion['action'] = 'income'
     else:
         match = _matching_expense(line, context['payback_candidates'])
         if match:
@@ -202,6 +258,16 @@ def _suggest(line, context):
     return suggestion
 
 
+def _is_money_movement(line):
+    """Transfers and credit card payments only move money around (the card's purchases are already
+    expenses). A payment on any other loan is a real monthly cost, so it's filed as an expense."""
+    if line.pfc_primary not in MONEY_MOVEMENT_CATEGORIES:
+        return False
+    if line.pfc_primary == 'LOAN_PAYMENTS' and line.amount > 0:
+        return 'CREDIT_CARD' in (line.pfc_detailed or '').upper()
+    return True
+
+
 def _ready(suggestion):
     """Whether Approve All can file this line without the user looking at it."""
     if suggestion['basis'] == 'unsure':
@@ -209,8 +275,7 @@ def _ready(suggestion):
     if suggestion['action'] == 'expense':
         return bool(suggestion['category'])
     if suggestion['action'] == 'income':
-        return bool(suggestion['income_source']) and suggestion['income_type'] in INCOME_ENTRY_TYPES \
-            and suggestion['income_type'] != 'tips'  # tips need this shift's hours
+        return bool(suggestion['income_source'])
     return suggestion['action'] == 'ignore'
 
 
@@ -224,15 +289,22 @@ def _rule_key(line):
     return f"{'out' if line.amount > 0 else 'in'}:{' '.join(words)}"[:160]
 
 
-def _category_for(line, category_map):
-    if not line.pfc_detailed:
-        return 'Uncategorized', 'Misc'
-    if line.pfc_detailed in category_map:
-        return category_map[line.pfc_detailed]
-    primary = line.pfc_primary or ''
-    prefix = primary + '_'
-    detail = line.pfc_detailed[len(prefix):] if line.pfc_detailed.startswith(prefix) else line.pfc_detailed
-    return (_humanize(primary) or 'Uncategorized')[:50], (_humanize(detail) or 'Misc')[:50]
+def _category_for(line, category_map, categories):
+    """One of the user's categories for this line, or (None, None) to leave it for them to pick."""
+    learned = category_map.get(line.pfc_detailed)
+    if learned and learned[0] in categories:
+        return learned
+    plaid_category = (line.pfc_detailed or line.pfc_primary or '').upper()
+    if not plaid_category:
+        return None, None
+    by_lower_name = {name.lower(): name for name in categories}
+    for keyword, home, sub_category in PLAID_CATEGORY_HOMES:
+        if keyword in plaid_category:
+            name = by_lower_name.get(home.lower())
+            if name is None:
+                return None, None
+            return name, sub_category if sub_category in categories[name] else 'Misc'
+    return None, None
 
 
 def _matching_expense(line, candidates):
@@ -247,7 +319,7 @@ def _matching_expense(line, candidates):
     return None
 
 
-def _file_expense(line, category, sub_category, place):
+def _file_expense(line, category, sub_category, place, tags=None):
     if line.amount <= 0:
         raise ReviewError("money coming in can't be an expense - file it as income or as a payback.")
     category = (category or '').strip()[:50]
@@ -258,9 +330,9 @@ def _file_expense(line, category, sub_category, place):
 
     category_row = ExpenseCategory.query.filter_by(name=category).first()
     if category_row is None:
-        category_row = ExpenseCategory(name=category)
-        db.session.add(category_row)
-        db.session.flush()
+        # Only the user's own categories, so a typo or a stale suggestion can't start a new one
+        # that no budget covers. New categories are added on the dashboard.
+        raise ReviewError(f'"{category}" isn\'t one of your categories - pick one from the list.')
     if sub_category != 'Misc' and not ExpenseSubCategory.query.filter_by(category_id=category_row.id, name=sub_category).first():
         db.session.add(ExpenseSubCategory(category_id=category_row.id, name=sub_category))
     if place and not ExpensePlace.query.filter_by(name=place).first():
@@ -269,6 +341,7 @@ def _file_expense(line, category, sub_category, place):
     expense = Expense(amount=line.amount, category=category, sub_category=sub_category, place=place,
                       description=line.description, date=line.date)
     db.session.add(expense)
+    set_tags(expense, tags)
     db.session.flush()
     _mark_reviewed(line, 'expense', expense_id=expense.id)
     _remember(line, action='expense', category=category, sub_category=sub_category, place=place)
@@ -280,34 +353,20 @@ def _file_expense(line, category, sub_category, place):
         mapping.category, mapping.sub_category = category, sub_category
 
 
-def _file_income(line, source, entry_type, amount, shift, scheduled_hours, extra_hours):
+def _file_income(line, source):
     if line.amount >= 0:
         raise ReviewError("money going out can't be income.")
     source = (source or '').strip()[:50]
     if not source:
         raise ReviewError('pick an income source.')
-    if entry_type not in INCOME_ENTRY_TYPES:
-        raise ReviewError('pick an income type.')
-    if shift and shift not in INCOME_SHIFTS:
-        raise ReviewError('pick a valid shift.')
-    try:
-        amount = float(amount) if amount not in (None, '') else -line.amount
-        tracks_hours = entry_type == 'tips'
-        scheduled_hours = float(scheduled_hours) if tracks_hours else 0.0
-        extra_hours = float(extra_hours or 0) if tracks_hours else 0.0
-    except (TypeError, ValueError):
-        raise ReviewError('amount and hours must be numbers (tips need scheduled hours).') from None
-    if amount <= 0:
-        raise ReviewError('amount must be more than zero.')
 
     if not IncomeSource.query.filter_by(name=source).first():
         db.session.add(IncomeSource(name=source))
-    income = Income(amount=amount, scheduled_hours=scheduled_hours, extra_hours=extra_hours, source=source,
-                    entry_type=entry_type, shift=shift or None, description=line.description, date=line.date)
+    income = Income(amount=-line.amount, source=source, description=line.description, date=line.date)
     db.session.add(income)
     db.session.flush()
     _mark_reviewed(line, 'income', income_id=income.id)
-    _remember(line, action='income', income_source=source, income_type=entry_type)
+    _remember(line, action='income', income_source=source)
 
 
 def _file_payback(line, expense_id):
@@ -338,7 +397,7 @@ def _mark_reviewed(line, status, expense_id=None, income_id=None, reimbursement_
     line.reviewed_at = datetime.datetime.utcnow()
 
 
-def _remember(line, action, category=None, sub_category=None, place=None, income_source=None, income_type=None):
+def _remember(line, action, category=None, sub_category=None, place=None, income_source=None):
     """The latest decision for a merchant wins. Paybacks aren't remembered - each one belongs to a
     specific expense."""
     key = _rule_key(line)
@@ -350,7 +409,7 @@ def _remember(line, action, category=None, sub_category=None, place=None, income
         db.session.add(rule)
     rule.action = action
     rule.category, rule.sub_category, rule.place = category, sub_category, place
-    rule.income_source, rule.income_type = income_source, income_type
+    rule.income_source = income_source
 
 
 def _account_names():
@@ -373,7 +432,7 @@ def _describe_outcome(line):
         income = db.session.get(Income, line.income_id) if line.income_id else None
         if not income:
             return 'Income (since deleted)'
-        return f'Income · {INCOME_ENTRY_TYPE_LABELS.get(income.entry_type, income.entry_type)} · {income.source}'
+        return f'Income · {income.source}'
     if line.status == 'payback':
         payback = db.session.get(Reimbursement, line.reimbursement_id) if line.reimbursement_id else None
         expense = db.session.get(Expense, payback.expense_id) if payback else None
@@ -381,8 +440,3 @@ def _describe_outcome(line):
             return 'Payback'
         return f'Paid back toward {expense.place or expense.category} ({expense.date:%b %d, %Y})'
     return 'Ignored'
-
-
-def _humanize(value):
-    """FOOD_AND_DRINK -> Food and Drink"""
-    return value.replace('_', ' ').title().replace(' And ', ' and ').replace(' Or ', ' or ')

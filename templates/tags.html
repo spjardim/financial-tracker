@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% block title %}Tags &middot; Finances{% endblock %}
+{% block content %}
+    <div class="card" style="margin-top: 20px;">
+        <div class="net-worth-header">
+            <div>
+                <h2>Tags</h2>
+                <div class="breakdown-total">Group expenses across categories &mdash; a trip, a project, anything tax deductible.</div>
+            </div>
+            <form method="post" action="{{ url_for('tags_create') }}" class="tag-create">
+                <input type="text" name="name" placeholder="New tag, e.g. Miami trip" maxlength="50" required aria-label="New tag name">
+                <button type="submit" class="add-btn">Create</button>
+            </form>
+        </div>
+
+        {% for row in rows %}
+            <a class="tag-row" href="{{ url_for('tag_detail', tag_id=row.tag.id) }}">
+                <div>
+                    <span class="tag-chip">{{ row.tag.name }}</span>
+                    <div class="entry-meta">
+                        {% if row.count %}
+                            {{ row.count }} expense{{ '' if row.count == 1 else 's' }} &middot;
+                            {{ row.first.strftime('%b %-d, %Y') }}{% if row.last.date() != row.first.date() %} &ndash; {{ row.last.strftime('%b %-d, %Y') }}{% endif %}
+                        {% else %}
+                            Nothing tagged yet
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="entry-amount negative">{{ row.total|money }}</div>
+            </a>
+        {% else %}
+            <p class="empty-state">No tags yet. Create one here, or type one into the Tags field when adding an expense or filing one in Review.</p>
+        {% endfor %}
+    </div>
+{% endblock %}

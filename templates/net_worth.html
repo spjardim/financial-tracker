@@ -1,0 +1,258 @@
+{% extends "base.html" %}
+{% block title %}Net Worth &middot; Finances{% endblock %}
+{% block content %}
+    <div class="card net-worth-card" style="margin-top: 20px;">
+        <div class="net-worth-header">
+            <h2>Net Worth</h2>
+            <div class="net-worth-actions">
+                {% if plaid_status and plaid_status['items'] %}
+                    <form method="post" action="{{ url_for('plaid_sync_now') }}">
+                        <input type="hidden" name="next" value="{{ url_for('net_worth') }}">
+                        <button type="submit" {% if plaid_status.running %}disabled title="A sync is running"{% endif %}>Sync Banks</button>
+                    </form>
+                {% endif %}
+                <button type="button" class="add-btn" onclick="document.getElementById('update-balances-form').showModal()">Update Balances</button>
+                {% if balance_history %}
+                    <button type="button" onclick="document.getElementById('balance-history').showModal()">Edit History</button>
+                {% endif %}
+                <button type="button" title="Add, rename or delete accounts" onclick="document.getElementById('manage-accounts').showModal()">Manage Accounts</button>
+            </div>
+        </div>
+        {% if plaid_status %}
+            <ul class="bank-sync-status">
+                {% for bank in plaid_status['items'] %}
+                    <li class="{{ 'bank-sync-error' if bank.error else '' }}">
+                        <strong>{{ bank.institution or bank.label }}</strong>
+                        {% if bank.error %}
+                            &middot; {{ bank.error }}
+                        {% elif bank.last_synced_at %}
+                            &middot; synced {{ bank.last_synced_at.strftime('%b %-d, %H:%M') }} UTC{% if bank.waiting_for_data %} &middot; waiting for Plaid's first transaction download{% endif %}
+                        {% else %}
+                            &middot; not synced yet
+                        {% endif %}
+                    </li>
+                    {% if bank.unshared_accounts %}
+                        <li class="bank-sync-error">
+                            {{ bank.institution or bank.label }} no longer shares {{ bank.unshared_accounts|join(', ') }}
+                            &middot; its last balance still counts toward net worth. If it's closed, delete it under
+                            Manage Accounts (&#9881;); to share it again, run <code>python plaid_link.py update {{ bank.label }}</code>
+                        </li>
+                    {% endif %}
+                {% else %}
+                    <li>No banks linked yet. Run <code>python plaid_link.py add</code> to connect one.</li>
+                {% endfor %}
+                {% if plaid_status.running %}<li>Sync in progress&hellip;</li>{% endif %}
+            </ul>
+        {% endif %}
+        {% if net_worth %}
+            <div class="kpi-row net-worth-stats">
+                <div class="stat-tile">
+                    <div class="stat-label">Net worth</div>
+                    <div class="stat-value {{ 'positive' if net_worth.current_net_worth >= 0 else 'negative' }}">{{ net_worth.current_net_worth|money }}</div>
+                    {% if net_worth_delta_pct is not none %}
+                        <div class="stat-delta {{ 'positive' if net_worth_delta_pct >= 0 else 'negative' }}">
+                            {{ '+' if net_worth_delta_pct >= 0 else '' }}{{ '%.1f'|format(net_worth_delta_pct) }}% vs previous month
+                        </div>
+                    {% endif %}
+                </div>
+                <div class="stat-tile">
+                    <div class="stat-label">Assets</div>
+                    <div class="stat-value positive">${{ '{:,.2f}'.format(net_worth.current_assets) }}</div>
+                </div>
+                {% if net_worth.has_investments %}
+                    <div class="stat-tile">
+                        <div class="stat-label">Investments</div>
+                        <div class="stat-value positive">${{ '{:,.2f}'.format(net_worth.current_investments) }}</div>
+                    </div>
+                {% endif %}
+                <div class="stat-tile">
+                    <div class="stat-label">Liabilities</div>
+                    <div class="stat-value negative">${{ '{:,.2f}'.format(net_worth.current_liabilities) }}</div>
+                </div>
+            </div>
+            <div class="chart-plot">
+                <div class="chart-gridlines">
+                    {% for tick in net_worth.axis_ticks %}
+                        <div class="gridline" style="bottom: {{ tick.bottom }}px;">
+                            <span class="gridline-label">{{ tick.value|money(0) }}</span>
+                        </div>
+                    {% endfor %}
+                    {% if net_worth.zero_bottom is not none %}
+                        <div class="gridline gridline-zero" style="bottom: {{ net_worth.zero_bottom }}px;">
+                            <span class="gridline-label">$0</span>
+                        </div>
+                    {% endif %}
+                </div>
+                <div class="line-chart">
+                    <svg viewBox="0 0 1000 {{ chart_plot_height }}" preserveAspectRatio="none" role="img" aria-label="Net worth over time">
+                        <polyline class="net-worth-line" points="{% for p in net_worth.points %}{{ p.x }},{{ p.y }} {% endfor %}"></polyline>
+                        {% for p in net_worth.points %}
+                            <circle class="net-worth-point" cx="{{ p.x }}" cy="{{ p.y }}" r="5" tabindex="0"
+                                    data-tooltip="{{ p.label }}: {{ p.value|money }}"></circle>
+                        {% endfor %}
+                    </svg>
+                </div>
+            </div>
+            <div class="line-chart-endpoints">
+                <span>{{ net_worth.first_label }}</span>
+                <span>{{ net_worth.last_label }}</span>
+            </div>
+        {% else %}
+            <p class="empty-state">No balances recorded yet. Add your accounts with Manage Accounts, then use "Update Balances" at each month-end.</p>
+        {% endif %}
+    </div>
+
+    <div class="card" style="margin-top: 20px;">
+        <h2>Accounts</h2>
+        <div class="breakdown-total">
+            Synced accounts update on their own. Anything your bank can't connect &mdash; student loans, cash, a 401(k) &mdash;
+            is a manual account: add it with Manage Accounts and enter its balance at each month-end with Update Balances.
+        </div>
+        {% for group_type, group_label in [('asset', 'Assets'), ('investment', 'Investments'), ('liability', 'Liabilities')] %}
+            {% set group = accounts_detailed|selectattr('account_type', 'equalto', group_type)|list %}
+            {% if group %}
+                <div class="manage-group-title budget-section-title">{{ group_label }}</div>
+                {% for acc in group %}
+                    <div class="entry-row account-row">
+                        <div>
+                            <strong>{{ acc.name }}</strong>
+                            <span class="account-source {{ 'synced' if acc.plaid_linked else 'manual' }}">{{ 'Synced' if acc.plaid_linked else 'Manual' }}</span>
+                            <div class="entry-meta">
+                                {% if acc.latest_month %}As of {{ acc.latest_month.strftime('%B %Y') }}{% else %}No balance yet{% endif %}
+                                {% if acc.needs_update %}
+                                    &middot; <span class="account-due"><span aria-hidden="true">!</span> Due for an update</span>
+                                {% endif %}
+                            </div>
+                        </div>
+                        <div class="entry-amount {{ 'negative' if acc.account_type == 'liability' else 'positive' }}">
+                            {{ acc.latest_balance|money if acc.latest_balance is not none else '&ndash;'|safe }}
+                        </div>
+                    </div>
+                {% endfor %}
+            {% endif %}
+        {% endfor %}
+        {% if not accounts_detailed %}
+            <p class="empty-state">No accounts yet.</p>
+        {% endif %}
+    </div>
+
+    <dialog id="update-balances-form" class="dialog-wide">
+        <form method="post" action="{{ url_for('save_balances') }}">
+            <h2>Update Balances</h2>
+            {% if accounts_detailed %}
+                <label for="balances_month">Month:</label>
+                <input type="month" id="balances_month" name="month" value="{{ current_month_value }}" required>
+                {% set manual = accounts_detailed|rejectattr('plaid_linked')|list %}
+                {% set synced = accounts_detailed|selectattr('plaid_linked')|list %}
+                {% for acc in manual %}
+                    <label for="balance_{{ acc.id }}">{{ acc.name }} <span class="history-type">({{ account_type_labels[acc.account_type] }}{% if acc.account_type == 'liability' %} &mdash; enter what you owe{% endif %})</span></label>
+                    <input type="number" step="0.01" id="balance_{{ acc.id }}" name="balance_{{ acc.id }}"
+                           value="{{ acc.latest_balance if acc.latest_balance is not none else '' }}">
+                {% else %}
+                    <p class="empty-state">Every account syncs from your bank, so there's nothing to enter by hand.</p>
+                {% endfor %}
+                {% if synced %}
+                    <details class="synced-balances">
+                        <summary>Synced accounts ({{ synced|length }}) &mdash; updated by your bank; edits to the current month get replaced</summary>
+                        {% for acc in synced %}
+                            <label for="balance_{{ acc.id }}">{{ acc.name }} <span class="history-type">({{ account_type_labels[acc.account_type] }})</span></label>
+                            <input type="number" step="0.01" id="balance_{{ acc.id }}" name="balance_{{ acc.id }}"
+                                   value="{{ acc.latest_balance if acc.latest_balance is not none else '' }}">
+                        {% endfor %}
+                    </details>
+                {% endif %}
+                <br>
+                <button type="submit">Save Balances</button>
+            {% else %}
+                <p class="empty-state">Add an account first (gear button), then come back to record balances.</p>
+            {% endif %}
+            <button type="button" onclick="document.getElementById('update-balances-form').close()">Cancel</button>
+        </form>
+    </dialog>
+
+    <dialog id="balance-history" class="dialog-wide">
+        <h2>Balance History</h2>
+        <p class="empty-state">Change a number and save, clear one to remove it, or delete the whole month. To add an account to a past month, use Update Balances and pick that month.</p>
+        <div class="history-list">
+            {% for month in balance_history %}
+                <details class="history-month">
+                    <summary>{{ month.label }} <span class="history-net {{ 'positive' if month.net >= 0 else 'negative' }}">{{ month.net|money }}</span></summary>
+                    <form method="post" action="{{ url_for('update_month_balances') }}">
+                        <input type="hidden" name="month" value="{{ month.value }}">
+                        {% for entry in month.entries %}
+                            <label for="hist_{{ month.value }}_{{ entry.account_id }}">{{ entry.name }} <span class="history-type">({{ account_type_labels[entry.account_type] }})</span></label>
+                            <input type="number" step="0.01" id="hist_{{ month.value }}_{{ entry.account_id }}"
+                                   name="balance_{{ entry.account_id }}" value="{{ entry.balance }}">
+                        {% endfor %}
+                        <div class="history-actions">
+                            <button type="submit">Save</button>
+                            <button type="submit" class="btn-danger" formaction="{{ url_for('delete_month_balances') }}" formnovalidate
+                                    onclick='return confirm({{ ("Delete all balances for " ~ month.label ~ "? This changes your net worth history.")|tojson }});'>Delete month</button>
+                        </div>
+                    </form>
+                </details>
+            {% endfor %}
+        </div>
+        <button type="button" onclick="document.getElementById('balance-history').close()">Close</button>
+    </dialog>
+
+    <dialog id="manage-accounts" class="dialog-wide">
+        <h2>Manage Accounts</h2>
+        <div class="manage-list">
+            {% for acc in accounts_detailed %}
+                <div class="manage-row">
+                    <form method="post" action="{{ url_for('rename_account', account_id=acc.id) }}">
+                        <input type="text" name="name" value="{{ acc.name }}" required>
+                        <button type="submit">Rename</button>
+                    </form>
+                    <span class="manage-usage-count">{{ account_type_labels[acc.account_type] }}{% if acc.plaid_linked %}<br>synced{% endif %}</span>
+                    <form method="post" action="{{ url_for('delete_account', account_id=acc.id) }}"
+                          onsubmit='return confirm({{ ("Delete account " ~ acc.name ~ "?" ~ (" This also deletes its " ~ acc.balance_count ~ " recorded balance(s) and changes your net worth history." if acc.balance_count else "") ~ (" It will stop syncing from your bank, and its transactions will stop showing up for review." if acc.plaid_linked else ""))|tojson }});'>
+                        <button type="submit" class="btn-danger">Delete</button>
+                    </form>
+                </div>
+            {% else %}
+                <p class="empty-state">No accounts yet.</p>
+            {% endfor %}
+        </div>
+        <p class="empty-state">Renaming an account to another account's name merges the two - e.g. to fold an account your bank sync created into one you've been tracking by hand.</p>
+        <form method="post" action="{{ url_for('add_account') }}" class="manage-group-add">
+            <input type="text" name="name" placeholder="New account name" required>
+            <select name="account_type" required>
+                <option value="asset">Asset (bank, savings)</option>
+                <option value="investment">Investment (brokerage, 401k, crypto)</option>
+                <option value="liability">Liability (loan, credit card)</option>
+            </select>
+            <button type="submit">Add</button>
+        </form>
+        <br>
+        <button type="button" onclick="document.getElementById('manage-accounts').close()">Close</button>
+    </dialog>
+{% endblock %}
+{% block scripts %}
+<script>
+    // Shared floating tooltip for the chart points (same as the dashboard's).
+    (function () {
+        let tooltip;
+        function show(target) {
+            if (!tooltip) {
+                tooltip = document.createElement('div');
+                tooltip.className = 'chart-tooltip';
+                document.body.appendChild(tooltip);
+            }
+            tooltip.textContent = target.getAttribute('data-tooltip');
+            const rect = target.getBoundingClientRect();
+            tooltip.style.left = (rect.left + rect.width / 2) + 'px';
+            tooltip.style.top = rect.top + 'px';
+            tooltip.hidden = false;
+        }
+        function hide() { if (tooltip) tooltip.hidden = true; }
+        document.querySelectorAll('.net-worth-point[data-tooltip]').forEach((mark) => {
+            mark.addEventListener('pointerenter', () => show(mark));
+            mark.addEventListener('pointerleave', hide);
+            mark.addEventListener('focus', () => show(mark));
+            mark.addEventListener('blur', hide);
+        });
+    })();
+</script>
+{% endblock %}
