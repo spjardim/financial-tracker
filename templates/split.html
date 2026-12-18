@@ -1,0 +1,146 @@
+{% extends 'base.html' %}
+{% block title %}Split purchase &middot; Finances{% endblock %}
+{% block content %}
+    <div class="card split-card" style="margin-top: 20px;">
+        <a class="breakdown-back tag-back" href="{{ back }}">&lsaquo; Back</a>
+        <div class="net-worth-header">
+            <div>
+                <h2>Split {{ first.place or first.description or 'purchase' }}</h2>
+                <div class="breakdown-total">
+                    {{ first.date.strftime('%B %-d, %Y') }}{% if first.place and first.description %} &middot; {{ first.description }}{% endif %}
+                    &middot; Divide it between categories. The first part keeps whatever you don't assign, so it always adds up.
+                </div>
+            </div>
+            <div class="stat-tile tag-total">
+                <div class="stat-label">Purchase total</div>
+                <div class="stat-value negative">{{ total|money }}</div>
+            </div>
+        </div>
+
+        <form method="post" id="split-form">
+            <input type="hidden" name="next" value="{{ back }}">
+            <div class="split-head" aria-hidden="true"><span>Category</span><span>Subcategory</span><span class="num">Amount</span><span></span></div>
+            <div id="split-rows">
+                {% for part in group %}
+                    <div class="split-row{{ ' split-first' if loop.first else '' }}">
+                        <input type="hidden" name="part_id" value="{{ part.id }}">
+                        <select name="category" aria-label="Category" required>
+                            {% for name in categories %}<option {{ 'selected' if name == part.category else '' }}>{{ name }}</option>{% endfor %}
+                        </select>
+                        <select name="sub_category" aria-label="Subcategory" data-current="{{ part.sub_category or '' }}"></select>
+                        {% if loop.first %}
+                            <div class="split-rest">
+                                <input type="hidden" name="amount" value="{{ '%.2f'|format(part.amount) }}">
+                                <span class="split-rest-value">{{ part.amount|money }}</span>
+                                <span class="split-rest-label">the rest</span>
+                            </div>
+                            <span></span>
+                        {% else %}
+                            <input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" aria-label="Amount"
+                                   value="{{ '%.2f'|format(part.amount) }}" required>
+                            <button type="button" class="row-action danger" onclick="removePart(this)" title="Remove this part" aria-label="Remove this part">&#10005;</button>
+                        {% endif %}
+                    </div>
+                {% endfor %}
+            </div>
+            <button type="button" onclick="addPart()" class="split-add">+ Add a part</button>
+            <div class="split-footer">
+                <div id="split-status" class="split-status" aria-live="polite"></div>
+                <div class="split-actions">
+                    <a href="{{ back }}" class="split-cancel">Cancel</a>
+                    <button type="submit" class="add-btn" id="split-save">Save split</button>
+                </div>
+            </div>
+        </form>
+    </div>
+{% endblock %}
+{% block scripts %}
+<script>
+    const CATEGORIES = {{ categories|tojson }};
+    const TOTAL = {{ total|tojson }};
+    const REIMBURSED = {{ (first.reimbursed or 0)|tojson }};
+    const rows = document.getElementById('split-rows');
+
+    function fillSubs(row) {
+        const category = row.querySelector('[name="category"]').value;
+        const select = row.querySelector('[name="sub_category"]');
+        select.disabled = !category;
+        if (!category) { select.innerHTML = ''; return; }
+        const current = select.value || select.dataset.current;
+        const subs = CATEGORIES[category] || [];
+        select.innerHTML = '';
+        (subs.length ? subs : ['Misc']).forEach((name) => {
+            const option = document.createElement('option');
+            option.value = option.textContent = name;
+            option.selected = name === current;
+            select.appendChild(option);
+        });
+        if (!subs.includes(current) && subs.includes('Misc')) select.value = 'Misc';
+        select.dataset.current = '';
+    }
+
+    function wire(row) {
+        row.querySelector('[name="category"]').addEventListener('change', () => { fillSubs(row); update(); });
+        row.querySelector('input[type="number"]')?.addEventListener('input', update);
+        fillSubs(row);
+    }
+
+    function money(value) {
+        return (value < 0 ? '-$' : '$') + Math.abs(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function update() {
+        const others = [...rows.querySelectorAll('.split-row:not(.split-first) input[name="amount"]')];
+        const assigned = others.reduce((sum, input) => sum + (parseFloat(input.value) || 0), 0);
+        const rest = Math.round((TOTAL - assigned) * 100) / 100;
+        const first = rows.querySelector('.split-first');
+        first.querySelector('input[name="amount"]').value = rest.toFixed(2);
+        first.querySelector('.split-rest-value').textContent = money(rest);
+        const status = document.getElementById('split-status');
+        const save = document.getElementById('split-save');
+        let problem = '';
+        const added = [...rows.querySelectorAll('.split-row:not(.split-first)')];
+        if (added.some((row) => !row.querySelector('[name="category"]').value)) problem = 'Pick a category for every added part.';
+        else if (others.some((input) => !(parseFloat(input.value) > 0))) problem = 'Give every added part an amount.';
+        else if (rest <= 0) problem = `The parts add up to more than ${money(TOTAL)} - the first part needs something left.`;
+        else if (rest < REIMBURSED - 0.005) problem = `${money(REIMBURSED)} was paid back toward the first part, so it can't go below that.`;
+        status.textContent = problem || (others.length
+            ? `${others.length + 1} parts adding up to ${money(TOTAL)}.`
+            : 'Not split. Add a part to divide it.');
+        status.classList.toggle('problem', Boolean(problem));
+        save.disabled = Boolean(problem);
+        save.textContent = others.length ? 'Save split' : 'Save as one expense';
+    }
+
+    function addPart() {
+        const row = document.createElement('div');
+        row.className = 'split-row';
+        row.innerHTML = `
+            <input type="hidden" name="part_id" value="">
+            <select name="category" aria-label="Category" required></select>
+            <select name="sub_category" aria-label="Subcategory"></select>
+            <input type="number" name="amount" step="0.01" min="0.01" inputmode="decimal" aria-label="Amount" placeholder="0.00" required>
+            <button type="button" class="row-action danger" onclick="removePart(this)" title="Remove this part" aria-label="Remove this part">&#10005;</button>`;
+        const select = row.querySelector('[name="category"]');
+        select.innerHTML = '<option value="" disabled selected>Category…</option>';
+        Object.keys(CATEGORIES).forEach((name) => {
+            const option = document.createElement('option');
+            option.textContent = name;
+            select.appendChild(option);
+        });
+        rows.appendChild(row);
+        wire(row);
+        row.querySelector('input[type="number"]').focus();
+        update();
+    }
+
+    function removePart(button) {
+        button.closest('.split-row').remove();
+        update();
+    }
+
+    rows.querySelectorAll('.split-row').forEach(wire);
+    if (rows.querySelectorAll('.split-row').length === 1) addPart();
+    update();
+</script>
+{% endblock %}

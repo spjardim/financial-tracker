@@ -756,6 +756,11 @@
                                 {% if expense.place %} &middot; {{ expense.place }}{% endif %}
                                 {% if expense.description %} &middot; {{ expense.description }}{% endif %}
                                 {% if expense.reimbursed %} &middot; ${{ '%.2f'|format(expense.reimbursed) }} paid back of ${{ '%.2f'|format(expense.amount) }}{% endif %}
+                                {% set parts = expense.split_group %}
+                                {% if parts|length > 1 %}
+                                    &middot; <a class="split-chip" href="{{ url_for('split_expense', expense_id=expense.id) }}"
+                                                title="One {{ parts|sum(attribute='amount')|money }} purchase split {{ parts|length }} ways">split {{ parts.index(expense) + 1 }} of {{ parts|length }}</a>
+                                {% endif %}
                                 {% if expense.tags %}<span class="entry-tags">{% for tag in expense.tags %}<a class="tag-chip" href="{{ url_for('tag_detail', tag_id=tag.id) }}">{{ tag.name }}</a>{% endfor %}</span>{% endif %}
                             </div>
                         </div>
@@ -764,8 +769,10 @@
                             <div class="entry-actions">
                                 <button type="button" class="row-action" title="Edit" aria-label="Edit expense entry"
                                         onclick='openEditExpense({{ expense.id|tojson }}, {{ expense.date.strftime('%Y-%m-%d')|tojson }}, {{ expense.category|tojson }}, {{ (expense.sub_category or '')|tojson }}, {{ (expense.place or '')|tojson }}, {{ expense.amount|tojson }}, {{ (expense.description or '')|tojson }}, {{ expense.tags|map(attribute='name')|join(', ')|tojson }})'>&#9998;</button>
+                                <a class="row-action" href="{{ url_for('split_expense', expense_id=expense.id) }}"
+                                   title="Split between categories" aria-label="Split between categories">&divide;</a>
                                 <form method="post" action="{{ url_for('delete_expense', expense_id=expense.id) }}" class="row-action-form"
-                                      onsubmit="return confirm('Delete this expense entry?');">
+                                      onsubmit='return confirm({{ (("Delete this whole " ~ (parts|sum(attribute="amount"))|money ~ " purchase (all " ~ parts|length ~ " parts)?") if parts|length > 1 and parts[0] == expense else ("Remove this part of the split? Its " ~ expense.amount|money ~ " goes back to the " ~ parts[0].category ~ " part.") if parts|length > 1 else "Delete this expense entry?")|tojson }});'>
                                     <button type="submit" class="row-action danger" title="Delete" aria-label="Delete expense entry">&#10005;</button>
                                 </form>
                             </div>

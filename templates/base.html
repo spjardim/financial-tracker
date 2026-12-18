@@ -1375,6 +1375,106 @@
             color: var(--text-secondary);
         }
 
+        /* Split purchases */
+        .split-head,
+        .split-row {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 130px 32px;
+            gap: 10px;
+            align-items: center;
+        }
+        .split-head {
+            margin-top: 18px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            color: var(--text-muted);
+        }
+        .split-head .num {
+            text-align: right;
+        }
+        .split-row {
+            padding: 8px 0;
+            border-bottom: 1px solid var(--border-hairline);
+        }
+        .split-row select,
+        .split-row input[type="number"] {
+            width: 100%;
+            padding: 8px 10px;
+            background: var(--surface-card-alt);
+            border: 1px solid var(--border-hairline);
+            border-radius: 6px;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 14px;
+            box-sizing: border-box;
+        }
+        .split-row input[type="number"] {
+            text-align: right;
+        }
+        .split-rest {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            padding-right: 10px;
+        }
+        .split-rest-value {
+            font-weight: 700;
+        }
+        .split-rest-label {
+            font-size: 11px;
+            color: var(--text-muted);
+        }
+        .split-add {
+            margin-top: 12px;
+        }
+        .split-footer {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-top: 18px;
+        }
+        .split-status {
+            font-size: 13px;
+            color: var(--text-secondary);
+        }
+        .split-status.problem {
+            color: #fbb315;
+        }
+        .split-actions {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+        }
+        #split-save:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+        .split-cancel {
+            color: var(--text-secondary);
+            font-size: 14px;
+        }
+        .review-split-btn {
+            margin-left: 6px;
+        }
+        .split-chip {
+            display: inline-block;
+            padding: 0 6px;
+            border-radius: 4px;
+            border: 1px solid var(--border-strong);
+            font-size: 11px;
+            color: var(--text-secondary);
+            text-decoration: none;
+            vertical-align: middle;
+        }
+        @media (max-width: 700px) {
+            .split-head { display: none; }
+            .split-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+        }
+
         /* Tags */
         .tag-chip {
             display: inline-block;

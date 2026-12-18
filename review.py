@@ -10,7 +10,7 @@ from flask import flash, redirect, render_template, request, url_for
 from app import (
     app, expense_tracker as db, Account, BankTransaction, Expense, ExpenseCategory, ExpensePlace,
     ExpenseSubCategory, Income, IncomeSource, PlaidAccount, PlaidCategoryMap, Reimbursement, ReviewRule,
-    budget_spending, set_tags,
+    budget_spending, money, set_tags,
 )
 
 # Card payments and transfers between your own accounts: money moving, not spent or earned. Other
@@ -147,6 +147,8 @@ def review_file(line_id):
         flash(f'{line.merchant_name or line.description}: {exc}')
         return redirect(url_for('review'))
     db.session.commit()
+    if action == 'expense' and form.get('then_split') and line.expense_id:
+        return redirect(url_for('split_expense', expense_id=line.expense_id, next=url_for('review')))
     return redirect(url_for('review'))
 
 
@@ -183,11 +185,12 @@ def review_undo(line_id):
         return redirect(url_for('review'))
     if line.expense_id:
         expense = db.session.get(Expense, line.expense_id)
-        if expense and Reimbursement.query.filter_by(expense_id=expense.id).first():
+        parts = expense.split_group if expense else []
+        if any(Reimbursement.query.filter_by(expense_id=p.id).first() for p in parts):
             flash('Money has been paid back toward that expense - undo those paybacks first.')
             return redirect(url_for('review'))
-        if expense:
-            db.session.delete(expense)
+        for part in reversed(parts):  # a split purchase goes back as one line
+            db.session.delete(part)
     if line.income_id:
         income = db.session.get(Income, line.income_id)
         if income:
@@ -427,7 +430,12 @@ def _expense_label(expense):
 def _describe_outcome(line):
     if line.status == 'expense':
         expense = db.session.get(Expense, line.expense_id) if line.expense_id else None
-        return f'Expense · {expense.category} › {expense.sub_category}' if expense else 'Expense (since deleted)'
+        if not expense:
+            return 'Expense (since deleted)'
+        group = expense.split_group
+        if len(group) > 1:
+            return 'Expense · split: ' + ', '.join(f'{p.category} {money(p.amount)}' for p in group)
+        return f'Expense · {expense.category} › {expense.sub_category}'
     if line.status == 'income':
         income = db.session.get(Income, line.income_id) if line.income_id else None
         if not income:

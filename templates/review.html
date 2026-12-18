@@ -78,6 +78,10 @@
                         <span class="review-hint unsure">Plaid isn't sure - check this one</span>
                     {% endif %}
                     <button type="submit">File</button>
+                    {% if money_out %}
+                        <button type="submit" name="then_split" value="1" class="review-split-btn"
+                                title="File it, then divide it between categories - e.g. a Target run that was part groceries, part household">Split&hellip;</button>
+                    {% endif %}
                 </div>
                 {% if money_out %}<div class="review-budget" aria-live="polite"></div>{% endif %}
             </form>
@@ -99,6 +103,10 @@
                     <div class="entry-trailing">
                         <div class="entry-amount {{ 'negative' if money_out else 'positive' }}">{{ '-' if money_out else '+' }}${{ '{:,.2f}'.format(item.line.amount|abs) }}</div>
                         <div class="entry-actions">
+                            {% if item.line.status == 'expense' and item.line.expense_id %}
+                                <a class="row-action" href="{{ url_for('split_expense', expense_id=item.line.expense_id, next=url_for('review')) }}"
+                                   title="Split between categories" aria-label="Split between categories">&divide;</a>
+                            {% endif %}
                             <form method="post" action="{{ url_for('review_undo', line_id=item.line.id) }}" class="row-action-form">
                                 <button type="submit" class="row-action" title="Undo - move back to To Review" aria-label="Undo">&#8630;</button>
                             </form>
@@ -179,6 +187,8 @@
         const sync = () => {
             form.querySelectorAll('.review-group').forEach((group) => setGroupEnabled(group, group.dataset.for === action.value));
             if (action.value === 'payback') fillPaybackChoices(form);
+            const split = form.querySelector('.review-split-btn');
+            if (split) split.hidden = action.value !== 'expense';
         };
         action.addEventListener('change', () => { sync(); showBudget(form); });
         form.querySelector('[name="category"]')?.addEventListener('change', () => showBudget(form));

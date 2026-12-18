@@ -63,6 +63,19 @@ class Expense(expense_tracker.Model):
     reimbursed = expense_tracker.Column(expense_tracker.Float, nullable=False, default=0.0)
     tags = expense_tracker.relationship('Tag', secondary=expense_tag, order_by='Tag.name', lazy='selectin',
                                         backref=expense_tracker.backref('expenses', lazy='dynamic'))
+    # A purchase split across categories is one expense per part: the first part (the one a bank
+    # line points at) holds the rest as split_parts, so every total counts each part in its own
+    # category with nothing special-cased.
+    split_of_id = expense_tracker.Column(expense_tracker.Integer, expense_tracker.ForeignKey('expense.id'))
+    split_parts = expense_tracker.relationship(
+        'Expense', order_by='Expense.id', lazy='selectin',
+        backref=expense_tracker.backref('split_parent', remote_side='Expense.id'))
+
+    @property
+    def split_group(self):
+        """Every part of the purchase this expense belongs to, first part first ([self] if unsplit)."""
+        first = self.split_parent or self
+        return [first] + list(first.split_parts)
 
     @property
     def net_amount(self):
@@ -291,6 +304,8 @@ def _migrate_expense_columns():
             conn.execute(text('ALTER TABLE expense ADD COLUMN place VARCHAR(100)'))
         if 'reimbursed' not in existing_columns:
             conn.execute(text('ALTER TABLE expense ADD COLUMN reimbursed FLOAT NOT NULL DEFAULT 0'))
+        if 'split_of_id' not in existing_columns:
+            conn.execute(text('ALTER TABLE expense ADD COLUMN split_of_id INTEGER REFERENCES expense(id)'))
         conn.commit()
 
 
@@ -1382,6 +1397,9 @@ def add_expense():
         expense.place = place
         expense.description = description
         expense.date = entry_date
+        for part in expense.split_group:
+            # The parts of a split are one purchase: they share its date and place.
+            part.date, part.place = entry_date, place
     else:
         expense = Expense(amount=amount, category=category, sub_category=sub_category, place=place, description=description, date=entry_date)
         expense_tracker.session.add(expense)
@@ -1438,15 +1456,106 @@ def delete_income(income_id):
 @app.route('/delete_expense/<int:expense_id>', methods=['POST'])
 def delete_expense(expense_id):
     expense = Expense.query.get_or_404(expense_id)
-    for reimbursement in Reimbursement.query.filter_by(expense_id=expense.id).all():
-        # The money still came in, so its bank line goes back to the inbox to be filed again.
-        BankTransaction.query.filter_by(reimbursement_id=reimbursement.id).update(
-            {'reimbursement_id': None, 'status': 'new', 'reviewed_at': None})
-        expense_tracker.session.delete(reimbursement)
-    BankTransaction.query.filter_by(expense_id=expense.id).update({'expense_id': None, 'status': 'ignored'})
-    expense_tracker.session.delete(expense)
+    if expense.split_parent is not None:
+        # Removing one part of a split folds its amount back into the first part, so the purchase
+        # still matches what the bank charged. (Deleting the first part deletes the whole purchase.)
+        if Reimbursement.query.filter_by(expense_id=expense.id).first():
+            flash('Money has been paid back toward that part - undo the payback first.')
+            return _back()
+        expense.split_parent.amount += expense.amount
+        expense_tracker.session.delete(expense)
+        expense_tracker.session.commit()
+        return _back()
+    for part in reversed(expense.split_group):
+        for reimbursement in Reimbursement.query.filter_by(expense_id=part.id).all():
+            # The money still came in, so its bank line goes back to the inbox to be filed again.
+            BankTransaction.query.filter_by(reimbursement_id=reimbursement.id).update(
+                {'reimbursement_id': None, 'status': 'new', 'reviewed_at': None})
+            expense_tracker.session.delete(reimbursement)
+        BankTransaction.query.filter_by(expense_id=part.id).update({'expense_id': None, 'status': 'ignored'})
+        expense_tracker.session.delete(part)
     expense_tracker.session.commit()
     return _back()
+
+
+def _safe_next(value, fallback):
+    """A local path to return to after a form, never another site."""
+    if value and value.startswith('/') and not value.startswith('//'):
+        return value
+    return fallback
+
+
+@app.route('/expenses/<int:expense_id>/split', methods=['GET', 'POST'])
+def split_expense(expense_id):
+    """Divide one purchase - say a Target run - between categories. The parts must add up to the
+    purchase, so the bank line still matches."""
+    group = Expense.query.get_or_404(expense_id).split_group
+    first = group[0]
+    total = round(sum(p.amount for p in group), 2)
+    back = _safe_next(request.values.get('next'), url_for('index', view='month', month=_month_param(first.date)))
+    categories = {c.name: [s.name for s in ExpenseSubCategory.query.filter_by(category_id=c.id).order_by(ExpenseSubCategory.name)]
+                  for c in ExpenseCategory.query.order_by(ExpenseCategory.name)}
+
+    if request.method == 'POST':
+        error, parts = _read_split_form(request.form, group, categories, total)
+        if error:
+            flash(error)
+            return redirect(url_for('split_expense', expense_id=first.id, next=back))
+        by_id = {p.id: p for p in group}
+        kept = set()
+        for index, (part_id, category, sub_category, amount) in enumerate(parts):
+            part = by_id.get(part_id) if part_id else None
+            if index == 0:
+                part = first  # the first row is always the original purchase
+            if part is None:
+                part = Expense(date=first.date, place=first.place, description=first.description, split_parent=first)
+                part.tags = list(first.tags)
+                expense_tracker.session.add(part)
+            part.category, part.sub_category, part.amount = category, sub_category, amount
+            kept.add(part.id)
+        for part in group[1:]:
+            if part.id not in kept:
+                expense_tracker.session.delete(part)
+        expense_tracker.session.commit()
+        flash(f'Split {money(total)} into {len(parts)} parts.' if len(parts) > 1 else 'Merged back into one expense.')
+        return redirect(back)
+
+    return render_template('split.html', active_page='dashboard', first=first, group=group, total=total,
+                           categories=categories, back=back)
+
+
+def _read_split_form(form, group, categories, total):
+    """(error, [(part_id, category, sub_category, amount)]) from the split form's rows."""
+    ids, cats, subs, amounts = (form.getlist(k) for k in ('part_id', 'category', 'sub_category', 'amount'))
+    by_id = {p.id: p for p in group}
+    parts = []
+    for part_id, category, sub_category, raw in zip(ids, cats, subs, amounts):
+        raw = (raw or '').strip().replace(',', '').lstrip('$')
+        if not raw and not category:
+            continue  # an empty row added and never filled
+        try:
+            amount = round(float(raw), 2)
+        except ValueError:
+            return 'Every part needs an amount.', None
+        if amount <= 0:
+            return 'Every part needs an amount above $0.', None
+        if category not in categories:
+            return 'Pick a category for every part.', None
+        sub_category = sub_category if sub_category in categories[category] else 'Misc'
+        part = by_id.get(int(part_id)) if part_id.isdigit() else None
+        if part is not None and amount < (part.reimbursed or 0) - CENT:
+            return (f'{money(part.reimbursed)} has been paid back toward the {part.category} part, '
+                    'so it can\'t be less than that.'), None
+        parts.append((part.id if part else None, category, sub_category, amount))
+    if not parts or parts[0][0] != group[0].id:
+        return 'The first part is the original purchase - change its category or amount, but keep it.', None
+    if abs(sum(p[3] for p in parts) - total) > CENT:
+        return f'The parts add up to {money(sum(p[3] for p in parts))}, but the purchase was {money(total)}.', None
+    kept = {p[0] for p in parts}
+    for part in group[1:]:
+        if part.id not in kept and Reimbursement.query.filter_by(expense_id=part.id).first():
+            return f'Money has been paid back toward the {part.category} part, so it can\'t be removed.', None
+    return None, parts
 
 
 @app.route('/add_income_source', methods=['POST'])
