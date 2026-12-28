@@ -618,7 +618,7 @@
                         {% endfor %}
                     </select>
                     <button type="button" class="icon-btn" title="Add a new category" onclick="toggleNewOptionRow('expense_category_new_row')">+</button>
-                    <button type="button" class="icon-btn" title="Manage categories" onclick="document.getElementById('manage-expense-categories').showModal()">&#9881;</button>
+                    <button type="button" class="icon-btn" title="Manage categories" onclick="window.location.href = '{{ url_for('categories_index') }}'">&#9881;</button>
                 </div>
                 <div id="expense_category_new_row" class="new-option-row" hidden>
                     <input type="text" id="expense_category_new_input" placeholder="New category name"
@@ -632,7 +632,7 @@
                         <option value="">None (defaults to Misc)</option>
                     </select>
                     <button type="button" class="icon-btn" title="Add a new subcategory" onclick="toggleNewOptionRow('expense_subcategory_new_row')">+</button>
-                    <button type="button" class="icon-btn" title="Manage subcategories" onclick="document.getElementById('manage-expense-subcategories').showModal()">&#9881;</button>
+                    <button type="button" class="icon-btn" title="Manage subcategories" onclick="window.location.href = '{{ url_for('categories_index') }}'">&#9881;</button>
                 </div>
                 <div id="expense_subcategory_new_row" class="new-option-row" hidden>
                     <input type="text" id="expense_subcategory_new_input" placeholder="New subcategory name"
@@ -660,59 +660,6 @@
                 <button type="submit" id="expense_submit_btn">Add Expense</button>
                 <button type="button" onclick="document.getElementById('add-expense-form').close()">Cancel</button>
             </form>
-        </dialog>
-        <dialog id="manage-expense-categories" class="dialog-wide">
-            <h2>Manage Expense Categories</h2>
-            <div class="manage-list">
-                {% for row in expense_categories_detailed %}
-                    <div class="manage-row">
-                        <form method="post" action="{{ url_for('rename_expense_category', category_id=row.id) }}">
-                            <input type="text" name="name" value="{{ row.name }}" required>
-                            <button type="submit">Rename</button>
-                        </form>
-                        <span class="manage-usage-count">{{ row.count }} {{ 'entry' if row.count == 1 else 'entries' }}</span>
-                        <form method="post" action="{{ url_for('delete_expense_category', category_id=row.id) }}"
-                              onsubmit='return confirm({{ ("Delete category " ~ row.name ~ "?")|tojson }});'>
-                            <button type="submit" class="btn-danger" {% if row.count > 0 %}disabled title="In use - rename instead of deleting"{% endif %}>Delete</button>
-                        </form>
-                    </div>
-                {% else %}
-                    <p class="empty-state">No categories yet.</p>
-                {% endfor %}
-            </div>
-            <button type="button" onclick="document.getElementById('manage-expense-categories').close()">Close</button>
-        </dialog>
-        <dialog id="manage-expense-subcategories" class="dialog-wide">
-            <h2>Manage Expense Subcategories</h2>
-            <div class="manage-list">
-                {% for category in expense_categories_detailed %}
-                    <div class="manage-group">
-                        <div class="manage-group-title">{{ category.name }}</div>
-                        {% for row in expense_subcategories_detailed if row.category_id == category.id %}
-                            <div class="manage-row">
-                                <form method="post" action="{{ url_for('rename_expense_subcategory', subcategory_id=row.id) }}">
-                                    <input type="text" name="name" value="{{ row.name }}" required>
-                                    <button type="submit">Rename</button>
-                                </form>
-                                <span class="manage-usage-count">{{ row.count }} {{ 'entry' if row.count == 1 else 'entries' }}</span>
-                                <form method="post" action="{{ url_for('delete_expense_subcategory', subcategory_id=row.id) }}"
-                                      onsubmit='return confirm({{ ("Delete subcategory " ~ row.name ~ "?")|tojson }});'>
-                                    <button type="submit" class="btn-danger" {% if row.count > 0 %}disabled title="In use - rename instead of deleting"{% endif %}>Delete</button>
-                                </form>
-                            </div>
-                        {% else %}
-                            <p class="empty-state">No subcategories yet.</p>
-                        {% endfor %}
-                        <div class="manage-group-add">
-                            <input type="text" placeholder="New subcategory in {{ category.name }}" id="new_subcategory_input_{{ category.id }}">
-                            <button type="button" onclick='addSubcategoryToCategory({{ category.id|tojson }}, {{ category.name|tojson }})'>Add</button>
-                        </div>
-                    </div>
-                {% else %}
-                    <p class="empty-state">No categories yet - add a category first.</p>
-                {% endfor %}
-            </div>
-            <button type="button" onclick="document.getElementById('manage-expense-subcategories').close()">Close</button>
         </dialog>
         <dialog id="manage-expense-places" class="dialog-wide">
             <h2>Manage Expense Places</h2>
@@ -890,37 +837,6 @@
 
         input.value = '';
         document.getElementById('expense_subcategory_new_row').hidden = true;
-    }
-
-    // Used by the "add subcategory" row inside each category's group in the manage-subcategories dialog.
-    async function addSubcategoryToCategory(categoryId, categoryName) {
-        const input = document.getElementById('new_subcategory_input_' + categoryId);
-        const name = input.value.trim();
-        if (!name) {
-            input.focus();
-            return;
-        }
-
-        let response, data;
-        try {
-            response = await fetch('{{ url_for("add_expense_subcategory") }}', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: 'name=' + encodeURIComponent(name) + '&category_id=' + encodeURIComponent(categoryId),
-            });
-            data = await response.json();
-        } catch (err) {
-            alert('Could not reach the server. Please try again.');
-            return;
-        }
-
-        if (!response.ok) {
-            alert(data.error || 'Could not add that.');
-            return;
-        }
-
-        // Simplest way to keep the grouped list and the add-expense select in sync.
-        window.location.reload();
     }
 
     // Place is a free-typed field: the list only narrows/suggests existing places, it never

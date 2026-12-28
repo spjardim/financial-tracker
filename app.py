@@ -1068,9 +1068,6 @@ def index():
     income_usage = dict(
         expense_tracker.session.query(Income.source, func.count(Income.id)).group_by(Income.source).all()
     )
-    expense_usage = dict(
-        expense_tracker.session.query(Expense.category, func.count(Expense.id)).group_by(Expense.category).all()
-    )
     # Keyed by (category name, sub_category name) since Expense only stores names, not the
     # ExpenseSubCategory id, and sub_category names are only unique within their own category.
     expense_subcategory_usage = {
@@ -1087,10 +1084,6 @@ def index():
         for s in IncomeSource.query.order_by(IncomeSource.name).all()
     ]
     expense_categories_all = ExpenseCategory.query.order_by(ExpenseCategory.name).all()
-    expense_categories_detailed = [
-        {'id': c.id, 'name': c.name, 'count': expense_usage.get(c.name, 0)}
-        for c in expense_categories_all
-    ]
     category_name_by_id = {c.id: c.name for c in expense_categories_all}
     expense_category_ids = {c.name: c.id for c in expense_categories_all}
     expense_subcategories_detailed = [
@@ -1147,7 +1140,6 @@ def index():
         expense_places=expense_places,
         expense_category_ids=expense_category_ids,
         income_sources_detailed=income_sources_detailed,
-        expense_categories_detailed=expense_categories_detailed,
         expense_subcategories_detailed=expense_subcategories_detailed,
         expense_places_detailed=expense_places_detailed,
     )
@@ -1999,5 +1991,6 @@ def breakdown():
 
 # Imported last: they register routes on `app` and import the models defined above.
 import plaid_sync  # noqa: E402
+import categories  # noqa: E402
 import review  # noqa: E402
 import tags  # noqa: E402

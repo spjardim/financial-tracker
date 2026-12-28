@@ -667,6 +667,9 @@
             gap: 8px;
             margin-top: 6px;
         }
+        .new-option-row[hidden] {
+            display: none;
+        }
         .new-option-row input {
             flex: 1;
             min-width: 0;
@@ -1019,6 +1022,13 @@
             outline: none;
             border-color: var(--accent);
             box-shadow: 0 0 0 3px var(--accent-soft);
+        }
+        .review-fields .icon-btn {
+            width: 30px;
+            padding: 6px 0;
+        }
+        .review-fields .new-option-row {
+            margin-top: 0;
         }
         .review-fields select[name="action"] {
             width: 140px;
@@ -1475,6 +1485,109 @@
             .split-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
         }
 
+        /* Categories */
+        .category-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+            gap: 20px;
+            align-items: start;
+            margin-top: 20px;
+        }
+        .category-card { margin: 0; }
+        .category-card.drop-target {
+            border-color: var(--accent);
+            box-shadow: 0 0 0 3px var(--accent-soft);
+        }
+        .category-line {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 4px 0;
+        }
+        .category-line input[type="text"] {
+            flex: 1;
+            min-width: 0;
+            width: 100%;
+            padding: 5px 8px;
+            background: transparent;
+            border: 1px solid transparent;
+            border-radius: 6px;
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 14px;
+        }
+        .category-line input[type="text"]:hover { border-color: var(--border-hairline); }
+        .category-line input[type="text"]:focus {
+            outline: none;
+            border-color: var(--accent);
+            background: var(--surface-card-alt);
+        }
+        .category-head input[type="text"] {
+            font-size: 17px;
+            font-weight: 600;
+        }
+        .category-line button:not(.row-action) {
+            padding: 5px 10px;
+            font-size: 12px;
+        }
+        .category-line button[hidden] { display: none; }
+        .category-line .row-action { flex: 0 0 auto; }
+        .category-line .row-action:disabled {
+            opacity: 0.3;
+            cursor: not-allowed;
+        }
+        .rename-form {
+            display: flex;
+            flex: 1;
+            min-width: 0;
+            gap: 6px;
+        }
+        .move-form select {
+            width: 76px;
+            padding: 4px 6px;
+            background: var(--surface-card-alt);
+            border: 1px solid var(--border-hairline);
+            border-radius: 6px;
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 12px;
+        }
+        .drag-handle {
+            cursor: grab;
+            color: var(--text-muted);
+            letter-spacing: -4px;
+            padding-right: 4px;
+            user-select: none;
+        }
+        .category-usage {
+            font-size: 12px;
+            color: var(--text-muted);
+            white-space: nowrap;
+        }
+        .category-meta {
+            font-size: 12px;
+            color: var(--text-muted);
+            padding: 0 0 8px 28px;
+            margin-bottom: 4px;
+            border-bottom: 1px solid var(--border-hairline);
+        }
+        .category-misc {
+            justify-content: space-between;
+            padding-left: 28px;
+            font-size: 14px;
+            color: var(--text-muted);
+        }
+        .category-add { padding-left: 20px; }
+        @media (max-width: 700px) {
+            .top-nav-inner { flex-wrap: wrap; }
+            .view-toggle { flex-wrap: wrap; }
+            .net-worth-header { flex-wrap: wrap; }
+            .net-worth-header .tag-create { width: 100%; }
+            .net-worth-header .tag-create input { flex: 1; min-width: 0; width: 0; }
+            .category-line { gap: 6px; }
+            .category-card { padding-left: 14px; padding-right: 14px; }
+        }
+
         /* Tags */
         .tag-chip {
             display: inline-block;
@@ -1745,6 +1858,7 @@
             <a class="view-toggle-btn {{ 'active' if active_page == 'net_worth' else '' }}" href="{{ url_for('net_worth') }}" {% if balance_reminder_count %}title="{{ balance_reminder_count }} manual account(s) due for a balance update"{% endif %}>
                 Net Worth{% if balance_reminder_count %} <span class="nav-badge">{{ balance_reminder_count }}</span>{% endif %}
             </a>
+            <a class="view-toggle-btn {{ 'active' if active_page == 'categories' else '' }}" href="{{ url_for('categories_index') }}">Categories</a>
             <a class="view-toggle-btn {{ 'active' if active_page == 'tags' else '' }}" href="{{ url_for('tags_index') }}">Tags</a>
             <a class="view-toggle-btn {{ 'active' if active_page == 'review' else '' }}" href="{{ url_for('review') }}">
                 Review{% if review_count %} <span class="nav-badge">{{ review_count }}</span>{% endif %}

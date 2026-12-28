@@ -50,12 +50,19 @@
 
                     {% if money_out %}
                         <span class="review-group" data-for="expense">
-                            <select name="category" required aria-label="Category">
+                            <select id="category-{{ line.id }}" name="category" required aria-label="Category">
                                 <option value="">Category&hellip;</option>
                                 {% for name in category_names %}
                                     <option value="{{ name }}" {{ 'selected' if name == s.category }}>{{ name }}</option>
                                 {% endfor %}
                             </select>
+                            <button type="button" class="icon-btn" title="Add a new category" aria-label="Add a new category"
+                                    onclick="toggleNewOptionRow('new-category-row-{{ line.id }}')">+</button>
+                            <span id="new-category-row-{{ line.id }}" class="new-option-row" hidden>
+                                <input id="new-category-{{ line.id }}" class="new-category-input" maxlength="50" autocomplete="off"
+                                       placeholder="New category name" aria-label="New category name">
+                                <button type="button" class="new-category-save">Save</button>
+                            </span>
                             <input name="sub_category" list="review-subcategories" placeholder="Subcategory"
                                    value="{{ s.sub_category if s.sub_category and s.sub_category != 'Misc' else '' }}" aria-label="Subcategory">
                             <input name="place" list="review-places" placeholder="Place" value="{{ s.place or '' }}" aria-label="Place">
@@ -182,6 +189,29 @@
         (SUBCATEGORIES[category] || []).forEach((name) => list.appendChild(new Option(name, name)));
     }
 
+    // Saves a new category, picks it for this line and offers it on every other line.
+    async function addReviewCategory(form) {
+        const select = form.querySelector('[name="category"]');
+        const input = form.querySelector('.new-category-input');
+        const row = form.querySelector('.new-option-row');
+        const typed = input.value.trim().toLowerCase();
+        // "groceries" means the existing "Groceries", not a second category.
+        const existing = [...select.options].find((o) => o.value && o.value.toLowerCase() === typed);
+        if (existing) {
+            select.value = existing.value;
+            input.value = '';
+            row.hidden = true;
+        } else {
+            await addNewOption(select.id, input.id, row.id, {{ url_for('add_expense_category')|tojson }});
+            if (!row.hidden) return; // not saved
+            document.querySelectorAll('.review-row [name="category"]').forEach((other) => {
+                if (![...other.options].some((o) => o.value === select.value)) other.add(new Option(select.value, select.value));
+            });
+        }
+        input.setCustomValidity('');
+        showBudget(form);
+    }
+
     document.querySelectorAll('.review-row').forEach((form) => {
         const action = form.querySelector('[name="action"]');
         const sync = () => {
@@ -192,6 +222,23 @@
         };
         action.addEventListener('change', () => { sync(); showBudget(form); });
         form.querySelector('[name="category"]')?.addEventListener('change', () => showBudget(form));
+        const newCategory = form.querySelector('.new-category-input');
+        if (newCategory) {
+            form.querySelector('.new-category-save').addEventListener('click', () => addReviewCategory(form));
+            newCategory.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter') { event.preventDefault(); addReviewCategory(form); }
+            });
+            // Don't let File quietly use the old category while a new one is typed but not saved.
+            newCategory.addEventListener('input', () => {
+                newCategory.setCustomValidity(newCategory.value.trim() ? 'Save this category first, or clear it.' : '');
+            });
+            form.querySelector('.icon-btn').addEventListener('click', () => {
+                if (form.querySelector('.new-option-row').hidden) {
+                    newCategory.value = '';
+                    newCategory.setCustomValidity('');
+                }
+            });
+        }
         form.querySelector('.payback-filter')?.addEventListener('input', () => fillPaybackChoices(form));
         form.querySelector('[name="sub_category"]')?.addEventListener('focus', () => fillSubcategories(form));
         sync();

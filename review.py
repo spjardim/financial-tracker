@@ -334,7 +334,7 @@ def _file_expense(line, category, sub_category, place, tags=None):
     category_row = ExpenseCategory.query.filter_by(name=category).first()
     if category_row is None:
         # Only the user's own categories, so a typo or a stale suggestion can't start a new one
-        # that no budget covers. New categories are added on the dashboard.
+        # that no budget covers. New ones are added deliberately, with the + button.
         raise ReviewError(f'"{category}" isn\'t one of your categories - pick one from the list.')
     if sub_category != 'Misc' and not ExpenseSubCategory.query.filter_by(category_id=category_row.id, name=sub_category).first():
         db.session.add(ExpenseSubCategory(category_id=category_row.id, name=sub_category))

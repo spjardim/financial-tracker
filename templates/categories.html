@@ -1,0 +1,158 @@
+{% extends 'base.html' %}
+{% block title %}Categories &middot; Finances{% endblock %}
+{% macro usage(count, total) %}<span class="category-usage">{% if count %}{{ count }} {{ 'entry' if count == 1 else 'entries' }} &middot; {{ total|money }}{% else %}Unused{% endif %}</span>{% endmacro %}
+{% macro delete_button(action, name, count) %}
+    <form method="post" action="{{ action }}" class="row-action-form" onsubmit='return confirm({{ ("Delete " ~ name ~ "?")|tojson }});'>
+        <button type="submit" class="row-action danger" aria-label="Delete {{ name }}"
+                {% if count %}disabled title="In use - move or rename it instead"{% else %}title="Delete"{% endif %}>&#10005;</button>
+    </form>
+{% endmacro %}
+{% block content %}
+    <div class="card" style="margin-top: 20px;">
+        <div class="net-worth-header">
+            <div>
+                <h2>Categories</h2>
+                <div class="breakdown-total">Drag &#8942;&#8942; onto another category to move it there, or use its Move menu. Expenses move with it.</div>
+            </div>
+            <form method="post" action="{{ url_for('category_create') }}" class="tag-create">
+                <input type="text" name="name" placeholder="New category" maxlength="50" required aria-label="New category name">
+                <button type="submit" class="add-btn">Add</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="category-grid">
+        {% for row in rows %}
+            {% set category = row.category %}
+            <section class="card category-card" data-category-id="{{ category.id }}" aria-label="{{ category.name }}">
+                <div class="category-line category-head">
+                    <span class="drag-handle" draggable="true" title="Drag onto another category to make this a subcategory" aria-hidden="true">&#8942;&#8942;</span>
+                    <form method="post" action="{{ url_for('rename_expense_category', category_id=category.id) }}" class="rename-form"
+                          data-siblings='{{ rows|map(attribute="category.name")|list|tojson }}'>
+                        <input type="text" name="name" value="{{ category.name }}" maxlength="50" required autocomplete="off" aria-label="Rename {{ category.name }}">
+                        <button type="submit" hidden>Rename</button>
+                    </form>
+                    <form method="post" action="{{ url_for('category_nest', category_id=category.id) }}" class="move-form"
+                          data-nest="{{ category.name }}" data-budget="{{ 'y' if row.budget else '' }}">
+                        <select name="category_id" aria-label="Move {{ category.name }}">
+                            <option value="">Move&hellip;</option>
+                            {% for other in rows if other.category.id != category.id %}<option value="{{ other.category.id }}">Under {{ other.category.name }}</option>{% endfor %}
+                        </select>
+                    </form>
+                    {{ delete_button(url_for('delete_expense_category', category_id=category.id), category.name, row.count) }}
+                </div>
+                <div class="category-meta">
+                    {{ usage(row.count, row.total) }} &middot;
+                    {% if row.budget %}Budget {{ row.budget.amount|money }}/{{ row.budget.period }}{% else %}No budget{% endif %}
+                </div>
+
+                {% for item in row.subcategories %}
+                    <div class="category-line">
+                        <span class="drag-handle" draggable="true" title="Drag onto another category" aria-hidden="true">&#8942;&#8942;</span>
+                        <form method="post" action="{{ url_for('rename_expense_subcategory', subcategory_id=item.sub.id) }}" class="rename-form"
+                              data-siblings='{{ row.subcategories|map(attribute="sub.name")|list|tojson }}'>
+                            <input type="text" name="name" value="{{ item.sub.name }}" maxlength="50" required autocomplete="off" aria-label="Rename {{ item.sub.name }}">
+                            <button type="submit" hidden>Rename</button>
+                        </form>
+                        {{ usage(item.count, item.total) }}
+                        <form method="post" action="{{ url_for('subcategory_move', subcategory_id=item.sub.id) }}" class="move-form">
+                            <select name="category_id" aria-label="Move {{ item.sub.name }}">
+                                <option value="">Move&hellip;</option>
+                                {% for other in rows if other.category.id != category.id %}<option value="{{ other.category.id }}">To {{ other.category.name }}</option>{% endfor %}
+                                <option value="own">Make it a category</option>
+                            </select>
+                        </form>
+                        {{ delete_button(url_for('delete_expense_subcategory', subcategory_id=item.sub.id), item.sub.name, item.count) }}
+                    </div>
+                {% endfor %}
+                {% if row.misc %}
+                    <div class="category-line category-misc" title="Expenses filed without a subcategory">
+                        <span>Misc</span>{{ usage(row.misc[0], row.misc[1]) }}
+                    </div>
+                {% endif %}
+                <form method="post" action="{{ url_for('subcategory_create', category_id=category.id) }}" class="category-line category-add">
+                    <input type="text" name="name" placeholder="New subcategory" maxlength="50" required autocomplete="off" aria-label="New subcategory in {{ category.name }}">
+                    <button type="submit">Add</button>
+                </form>
+            </section>
+        {% else %}
+            <p class="empty-state">No categories yet. Add one above.</p>
+        {% endfor %}
+    </div>
+{% endblock %}
+{% block scripts %}
+<script>
+    // Every change reloads the page, so come back to the same spot.
+    const SCROLL_KEY = 'categories-scroll';
+    const savedScroll = sessionStorage.getItem(SCROLL_KEY);
+    if (savedScroll !== null) {
+        sessionStorage.removeItem(SCROLL_KEY);
+        window.scrollTo(0, Number(savedScroll));
+    }
+    document.addEventListener('submit', (event) => {
+        if (!event.defaultPrevented) sessionStorage.setItem(SCROLL_KEY, window.scrollY);
+    });
+
+    document.querySelectorAll('.rename-form').forEach((form) => {
+        const input = form.querySelector('input');
+        const button = form.querySelector('button');
+        const siblings = JSON.parse(form.dataset.siblings);
+        input.addEventListener('input', () => { button.hidden = input.value.trim() === input.defaultValue; });
+        input.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') { input.value = input.defaultValue; button.hidden = true; }
+        });
+        form.addEventListener('submit', (event) => {
+            const name = input.value.trim();
+            if (name !== input.defaultValue && siblings.includes(name)
+                && !confirm('"' + name + '" already exists. Merge "' + input.defaultValue + '" into it?')) event.preventDefault();
+        });
+    });
+
+    document.querySelectorAll('.move-form').forEach((form) => {
+        const select = form.querySelector('select');
+        select.addEventListener('change', () => { if (select.value) form.requestSubmit(); });
+        form.addEventListener('submit', (event) => {
+            if (!form.dataset.nest) return;
+            const target = select.selectedOptions[0].textContent.replace(/^Under /, '');
+            const message = 'Make "' + form.dataset.nest + '" a subcategory of ' + target + '?\n\n'
+                + 'Expenses in its own subcategories keep those names as tags.'
+                + (form.dataset.budget ? ' Its budget is removed.' : '');
+            if (!confirm(message)) { event.preventDefault(); select.value = ''; }
+        });
+    });
+
+    let dragged = null; // the move form of whatever is being dragged
+    const canDrop = (card) => dragged && [...dragged.querySelector('select').options].some((o) => o.value === card.dataset.categoryId);
+    document.querySelectorAll('.drag-handle').forEach((handle) => {
+        const line = handle.closest('.category-line');
+        handle.addEventListener('dragstart', (event) => {
+            dragged = line.querySelector('.move-form');
+            event.dataTransfer.setData('text/plain', '');
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setDragImage(line, 10, 10);
+        });
+        handle.addEventListener('dragend', () => {
+            dragged = null;
+            document.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+        });
+    });
+    document.querySelectorAll('.category-card').forEach((card) => {
+        card.addEventListener('dragover', (event) => {
+            if (!canDrop(card)) return;
+            event.preventDefault();
+            card.classList.add('drop-target');
+        });
+        card.addEventListener('dragleave', (event) => {
+            if (!card.contains(event.relatedTarget)) card.classList.remove('drop-target');
+        });
+        card.addEventListener('drop', (event) => {
+            if (!canDrop(card)) return;
+            event.preventDefault();
+            card.classList.remove('drop-target');
+            const form = dragged;
+            form.querySelector('select').value = card.dataset.categoryId;
+            form.requestSubmit();
+        });
+    });
+</script>
+{% endblock %}
