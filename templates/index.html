@@ -103,6 +103,13 @@
         </div>
     </div>
 
+    {# Makes an element open the list of expenses behind it. `where` matches the data- attributes on
+       the expense rows; `period` narrows it to one column of the financials table; `other` is
+       (field, names) for a chart's "Other" slice: everything except the names shown. #}
+    {% macro opens_list(title, where, period=none, when=none, other=none) -%}
+        data-list='{{ {"title": title, "where": where, "period": period, "when": when or period_label, "other": other}|tojson }}'
+    {%- endmacro %}
+
     {% macro budget_meter(row, label=None) %}
         {% set name = label or row.name %}
         {% set tip = name ~ ': ' ~ (row.spent|money) ~ ' of ' ~ (row.budget|money) ~ ' (' ~ ('%.0f'|format(row.pct)) ~ '%)' %}
@@ -138,8 +145,11 @@
         {% if has_subs(row) %}
             <ul class="budget-subs" id="budget-subs-{{ index }}" hidden>
                 {% for sub in row.subcategories %}
-                    <li><span>{{ sub.name }}</span><span>{{ sub.spent|money }}</span></li>
+                    <li><button type="button" class="budget-sub" {{ opens_list(row.name ~ ' › ' ~ sub.name, {'category': row.name, 'sub': sub.name}) }}>
+                        <span>{{ sub.name }}</span><span>{{ sub.spent|money }}</span></button></li>
                 {% endfor %}
+                <li><button type="button" class="budget-sub budget-sub-all" {{ opens_list(row.name, {'category': row.name}) }}>
+                    <span>See all {{ row.name }} expenses</span><span aria-hidden="true">&rsaquo;</span></button></li>
             </ul>
         {% endif %}
     {% endmacro %}
@@ -150,7 +160,11 @@
                     title="{{ budget.month_name }} by subcategory"
                     onclick="toggleBudgetSubs(this)"><span class="drill-hint" aria-hidden="true">&rsaquo;</span>{{ row.name }}</button>
         {% else %}
-            <span class="budget-name">{{ row.name }}</span>
+            {% if row.subcategories %}
+                <button type="button" class="budget-name" title="See these expenses" {{ opens_list(row.name, {'category': row.name}) }}>{{ row.name }}</button>
+            {% else %}
+                <span class="budget-name">{{ row.name }}</span>
+            {% endif %}
         {% endif %}
     {% endmacro %}
 
@@ -283,11 +297,12 @@
     {% endif %}
 
     {% if matrix %}
-        {% macro matrix_cell(cell, name, month) %}
+        {% macro matrix_cell(cell, name, month, where) %}
             {% if month.future %}
                 <td class="num matrix-cell matrix-future"></td>
             {% elif cell.amount|abs >= 0.005 %}
                 <td class="num matrix-cell{{ ' over' if cell.over else '' }}" style="--heat: {{ cell.heat }};" tabindex="0"
+                    {{ opens_list(name, where, month.period, month.when) }}
                     data-tooltip="{{ name }} &middot; {{ month.label }}: {{ cell.amount|money }}{% if cell.note %} ({{ cell.note }}){% endif %}">
                     {{ cell.amount|money(0) }}{% if cell.over %}<span class="over-mark"> &#9650;<span class="sr-only"> over budget</span></span>{% endif %}
                 </td>
@@ -315,7 +330,7 @@
         {% macro budget_cell(value, cls, tone='') %}
             {% if matrix.has_budgets %}<td class="num {{ cls }} matrix-budget-col {{ tone }}">{{ value|money(0) if value is not none else '' }}</td>{% endif %}
         {% endmacro %}
-        {% macro summary(total, avg, budget_total=none, budget_avg=none, kind='', strong=false, over=false) %}
+        {% macro summary(total, avg, budget_total=none, budget_avg=none, kind='', strong=false, over=false, name=none, where=none) %}
             {% if kind == 'rate' %}
                 <td class="num sum-total">{{ '%.0f'|format(total) ~ '%' if total is not none else '–' }}</td>
                 {{ budget_cell(none, 'sum-budget') }}
@@ -324,7 +339,8 @@
             {% else %}
                 {% set tone = ('positive' if (total or 0) > 0 else 'negative') if kind == 'net' else '' %}
                 {% set avg_tone = ('positive' if (avg or 0) > 0 else 'negative') if kind == 'net' else '' %}
-                <td class="num sum-total {{ tone }}{{ ' matrix-strong' if strong else '' }}">
+                <td class="num sum-total {{ tone }}{{ ' matrix-strong' if strong else '' }}"
+                    {% if where and total and total|abs >= 0.005 %}tabindex="0" title="See these expenses" {{ opens_list(name, where) }}{% endif %}>
                     {{ total|money(0) if total is not none else '–' }}{% if over %}<span class="over-mark"> &#9650;<span class="sr-only"> over budget</span></span>{% endif %}
                 </td>
                 {{ budget_cell(budget_total, 'sum-budget') }}
@@ -338,7 +354,7 @@
             <div class="breakdown-total">
                 What came in, what went out, and what you kept. Total and Avg/mo cover the {{ matrix.months_elapsed }} month{{ '' if matrix.months_elapsed == 1 else 's' }}
                 since your first entry{{ ' this year' if matrix.column_noun == 'month' else '' }}{% if matrix.has_budgets %}; the Budget columns beside them add up each of those months' budget as it was at the time, so a mid-year change is counted from when it happened{% endif %}.
-                Spending rows are shaded against their own busiest {{ matrix.column_noun }}; click a {{ matrix.column_noun }} to open it.
+                Spending rows are shaded against their own busiest {{ matrix.column_noun }}; click any amount to see the expenses behind it, or a {{ matrix.column_noun }} to open it.
             </div>
             {% if matrix.rows or matrix.income_rows %}
                 <div class="matrix-scroll">
@@ -385,14 +401,14 @@
                                             {{ row.name }}
                                         {% endif %}
                                     </th>
-                                    {% for cell in row.cells %}{{ matrix_cell(cell, row.name, matrix.columns[loop.index0]) }}{% endfor %}
-                                    {{ summary(row.total, row.avg, row.budget_total, row.budget_avg, strong=true, over=row.over) }}
+                                    {% for cell in row.cells %}{{ matrix_cell(cell, row.name, matrix.columns[loop.index0], {'category': row.name}) }}{% endfor %}
+                                    {{ summary(row.total, row.avg, row.budget_total, row.budget_avg, strong=true, over=row.over, name=row.name, where={'category': row.name}) }}
                                 </tr>
                                 {% for sub in row.subrows %}
                                     <tr class="matrix-subrow" data-matrix-parent="{{ parent }}" hidden>
                                         <th scope="row">{{ sub.name }}</th>
-                                        {% for cell in sub.cells %}{{ matrix_cell(cell, row.name ~ ' › ' ~ sub.name, matrix.columns[loop.index0]) }}{% endfor %}
-                                        {{ summary(sub.total, sub.avg) }}
+                                        {% for cell in sub.cells %}{{ matrix_cell(cell, row.name ~ ' › ' ~ sub.name, matrix.columns[loop.index0], {'category': row.name, 'sub': sub.name}) }}{% endfor %}
+                                        {{ summary(sub.total, sub.avg, name=row.name ~ ' › ' ~ sub.name, where={'category': row.name, 'sub': sub.name}) }}
                                     </tr>
                                 {% endfor %}
                             {% else %}
@@ -430,7 +446,13 @@
         </div>
     {% endif %}
 
-    {% macro breakdown_body(rows, total, bar_class, aria_label, empty_text, drill_keys=[]) %}
+    {% macro breakdown_body(rows, total, bar_class, aria_label, empty_text, drill_keys=[], field=none, base={}) %}
+        {# With a `field` (category, sub or place), rows that don't drill down open their expenses. #}
+        {% macro row_opens(row) -%}
+            {% set title = (base.category ~ ' › ' if base.category else '') ~ row.label %}
+            {% if row.folded %}{{ opens_list(title, base, other=[field, rows|rejectattr('folded')|map(attribute='label')|list]) }}
+            {% else %}{{ opens_list(title, dict(base, **{field: row.label})) }}{% endif %}
+        {%- endmacro %}
         <div class="breakdown-chart-row">
             {% if rows %}
                 <svg class="donut-chart" viewBox="0 0 200 200" width="160" height="160" role="img" aria-label="{{ aria_label }}">
@@ -441,8 +463,8 @@
                                     stroke="{{ row.color }}" stroke-width="26"
                                     stroke-dasharray="{{ row.dash_array }}" stroke-dashoffset="{{ row.dash_offset }}"
                                     tabindex="0"
-                                    {% if drillable %}data-drill="{{ row.label }}" role="button"{% endif %}
-                                    data-tooltip="{{ row.label }}: ${{ '{:,.2f}'.format(row.amount) }} ({{ '%.0f'|format(row.pct_of_total) }}%){{ ' - click for subcategories' if drillable else '' }}"></circle>
+                                    {% if drillable %}data-drill="{{ row.label }}" role="button"{% elif field %}{{ row_opens(row) }} role="button"{% endif %}
+                                    data-tooltip="{{ row.label }}: ${{ '{:,.2f}'.format(row.amount) }} ({{ '%.0f'|format(row.pct_of_total) }}%){{ ' - click for subcategories' if drillable else ' - click for expenses' if field else '' }}"></circle>
                         {% endfor %}
                     </g>
                     <text x="100" y="94" text-anchor="middle" class="donut-center-label">Total</text>
@@ -452,12 +474,13 @@
             <div class="breakdown-list">
                 {% for row in rows %}
                     {% set drillable = row.label in drill_keys %}
-                    <div class="breakdown-row{{ ' drillable' if drillable else '' }}"
-                         {% if drillable %}data-drill="{{ row.label }}" role="button" tabindex="0" title="Show {{ row.label }} subcategories"{% endif %}>
+                    <div class="breakdown-row{{ ' drillable' if drillable or field else '' }}"
+                         {% if drillable %}data-drill="{{ row.label }}" role="button" tabindex="0" title="Show {{ row.label }} subcategories"
+                         {% elif field %}{{ row_opens(row) }} role="button" tabindex="0" title="See these expenses"{% endif %}>
                         <div class="breakdown-row-label" title="{{ row.label }}">
                             <span class="breakdown-swatch" style="background: {{ row.color }};"></span>
                             <span class="breakdown-row-label-text">{{ row.label }}</span>
-                            {% if drillable %}<span class="drill-hint" aria-hidden="true">&rsaquo;</span>{% endif %}
+                            {% if drillable or field %}<span class="drill-hint" aria-hidden="true">&rsaquo;</span>{% endif %}
                         </div>
                         <div class="breakdown-bar-track">
                             <div class="breakdown-bar-fill {{ bar_class }}" style="width: {{ row.bar_pct }}%;"></div>
@@ -480,15 +503,16 @@
                 <h2>Expenses by Category</h2>
                 <div class="breakdown-total">Total: ${{ '{:,.2f}'.format(total_expenses) }}{% if expense_rows %} across {{ expense_rows|length }} categor{{ 'y' if expense_rows|length == 1 else 'ies' }}{% endif %}</div>
                 {{ breakdown_body(expense_rows, total_expenses, 'expense', 'Expenses by category',
-                                  'No expenses recorded ' ~ period_noun ~ '.', drillable_categories) }}
+                                  'No expenses recorded ' ~ period_noun ~ '.', drillable_categories, field='category') }}
             </div>
             {% for category in drillable_categories %}
                 {% set sub = subcategory_breakdowns[category] %}
                 <div class="breakdown-view" data-category="{{ category }}" hidden>
                     <button type="button" class="breakdown-back" onclick="showCategoryBreakdown()">&lsaquo; All categories</button>
                     <h2>{{ category }} by Subcategory</h2>
-                    <div class="breakdown-total">Total: ${{ '{:,.2f}'.format(sub.total) }} across {{ sub.rows|length }} subcategor{{ 'y' if sub.rows|length == 1 else 'ies' }}</div>
-                    {{ breakdown_body(sub.rows, sub.total, 'expense', category ~ ' by subcategory', '') }}
+                    <div class="breakdown-total">Total: ${{ '{:,.2f}'.format(sub.total) }} across {{ sub.rows|length }} subcategor{{ 'y' if sub.rows|length == 1 else 'ies' }} &middot;
+                        <button type="button" class="link-btn" {{ opens_list(category, {'category': category}) }}>See all {{ category }} expenses</button></div>
+                    {{ breakdown_body(sub.rows, sub.total, 'expense', category ~ ' by subcategory', '', field='sub', base={'category': category}) }}
                 </div>
             {% endfor %}
         </div>
@@ -497,7 +521,7 @@
             <h2>Expenses by Place</h2>
             <div class="breakdown-total">Total: ${{ '{:,.2f}'.format(total_expenses) }}{% if place_rows %} across {{ place_rows|length }} place{{ 's' if place_rows|length != 1 else '' }}{% endif %}</div>
             {{ breakdown_body(place_rows, total_expenses, 'expense', 'Expenses by place',
-                              'No expenses recorded ' ~ period_noun ~ '.') }}
+                              'No expenses recorded ' ~ period_noun ~ '.', field='place') }}
         </div>
 
         <div class="breakdown-section">
@@ -661,6 +685,20 @@
                 <button type="button" onclick="document.getElementById('add-expense-form').close()">Cancel</button>
             </form>
         </dialog>
+        <dialog id="expense-list" class="expense-list-dialog" aria-labelledby="expense-list-title">
+            <div class="expense-list-head">
+                <div>
+                    <h2 id="expense-list-title"></h2>
+                    <div class="breakdown-total" id="expense-list-summary"></div>
+                </div>
+                <select id="expense-list-sort" aria-label="Sort expenses">
+                    <option value="date">Newest first</option>
+                    <option value="amount">Largest first</option>
+                </select>
+            </div>
+            <div id="expense-list-rows"></div>
+            <button type="button" onclick="document.getElementById('expense-list').close()">Close</button>
+        </dialog>
         <dialog id="manage-expense-places" class="dialog-wide">
             <h2>Manage Expense Places</h2>
             <div class="manage-list">
@@ -695,7 +733,8 @@
             </div>
             <div class="expenses-box">
                 {% for expense in expenses %}
-                    <div class="entry-row" data-amount="{{ expense.net_amount }}">
+                    <div class="entry-row" data-amount="{{ expense.net_amount }}" data-date="{{ expense.date.strftime('%Y-%m-%d') }}"
+                         data-category="{{ expense.category }}" data-sub="{{ expense.sub_category or 'Misc' }}" data-place="{{ expense.place or 'No Place' }}">
                         <div>
                             <strong>{{ expense.category }}{% if expense.sub_category %} &rsaquo; {{ expense.sub_category }}{% endif %}</strong>
                             <div class="entry-meta">
@@ -1001,6 +1040,71 @@
             showCategoryBreakdown(target.dataset.drill);
         }
     });
+
+    // Clicking a slice, bar or amount lists the expenses that add up to it. They're copied from the
+    // page's own expense list, which always holds the whole period being looked at.
+    let openList = null;
+
+    function showExpenseList(spec) {
+        const other = spec.other && { field: spec.other[0], names: spec.other[1] };
+        const rows = [...document.querySelectorAll('.expenses-box .entry-row')].filter((row) =>
+            Object.entries(spec.where).every(([field, value]) => row.dataset[field] === value)
+            && (!spec.period || row.dataset.date.startsWith(spec.period))
+            && (!other || !other.names.includes(row.dataset[other.field])));
+        if (!rows.length) return;
+        if (document.getElementById('expense-list-sort').value === 'amount') {
+            rows.sort((a, b) => b.dataset.amount - a.dataset.amount);
+        }
+        const total = rows.reduce((sum, row) => sum + parseFloat(row.dataset.amount), 0);
+        openList = spec;
+        document.getElementById('expense-list-title').textContent = spec.title;
+        document.getElementById('expense-list-summary').textContent = spec.when + ' \u00B7 ' + rows.length
+            + (rows.length === 1 ? ' expense' : ' expenses') + ' \u00B7 '
+            + total.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+        document.getElementById('expense-list-rows').replaceChildren(...rows.map((row) => {
+            const copy = row.cloneNode(true);
+            copy.hidden = false; // the page's search box may have hidden the original
+            return copy;
+        }));
+        document.querySelectorAll('.chart-tooltip').forEach((tip) => { tip.hidden = true; });
+        const dialog = document.getElementById('expense-list');
+        if (!dialog.open) dialog.showModal();
+    }
+
+    document.addEventListener('click', (event) => {
+        const target = event.target.closest('[data-list]');
+        if (target) showExpenseList(JSON.parse(target.dataset.list));
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        const target = event.target.closest && event.target.closest('[data-list]');
+        if (target && target.tagName !== 'BUTTON') {
+            event.preventDefault();
+            showExpenseList(JSON.parse(target.dataset.list));
+        }
+    });
+    document.getElementById('expense-list-sort').addEventListener('change', () => showExpenseList(openList));
+    document.getElementById('expense-list').addEventListener('click', (event) => {
+        if (event.target === event.currentTarget) event.currentTarget.close(); // the backdrop
+    });
+
+    // Editing or deleting from the list reloads the page, so come back to the same list.
+    const LIST_KEY = 'expense-list';
+    document.addEventListener('submit', (event) => {
+        if (event.defaultPrevented || !document.getElementById('expense-list').open) return;
+        const view = document.querySelector('#category-breakdown .breakdown-view:not([hidden])');
+        sessionStorage.setItem(LIST_KEY, JSON.stringify({
+            url: location.pathname + location.search, spec: openList, scroll: window.scrollY, view: view && view.dataset.category,
+        }));
+    });
+    const savedList = JSON.parse(sessionStorage.getItem(LIST_KEY) || 'null');
+    sessionStorage.removeItem(LIST_KEY);
+    if (savedList && savedList.url === location.pathname + location.search) {
+        const views = [...document.querySelectorAll('#category-breakdown [data-category]')];
+        if (views.some((view) => view.dataset.category === savedList.view)) showCategoryBreakdown(savedList.view);
+        window.scrollTo(0, savedList.scroll);
+        showExpenseList(savedList.spec);
+    }
 
     // Shared floating tooltip for SVG chart marks - CSS ::after on a data-tooltip
     // attribute doesn't render on SVG shapes in most browsers, and the bar chart's

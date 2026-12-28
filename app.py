@@ -949,7 +949,8 @@ def _category_month_matrix(year, expenses, incomes, now):
     months = [datetime.datetime(year, m, 1) for m in range(1, 13)]
     current_month = _month_start(now)
     columns = [{'label': calendar.month_abbr[m.month], 'url': url_for('index', view='month', month=_month_param(m)),
-                'future': m > current_month, 'last_month': m} for m in months]
+                'future': m > current_month, 'last_month': m,
+                'period': _month_param(m), 'when': m.strftime('%B %Y')} for m in months]
 
     def budgets_for(name):
         changes = timeline.get(category_ids.get(name), [])
@@ -966,7 +967,8 @@ def _category_year_matrix(expenses, incomes, now):
     years = {d.year for d in [e.date for e in expenses] + [i.date for i in incomes]}
     years = list(range(min(years | {now.year}), max(years | {now.year}) + 1))
     columns = [{'label': str(y), 'url': url_for('index', view='year', year=y),
-                'future': y > now.year, 'last_month': datetime.datetime(y, 12, 1)} for y in years]
+                'future': y > now.year, 'last_month': datetime.datetime(y, 12, 1),
+                'period': str(y), 'when': str(y)} for y in years]
     table = _financials_table(columns, lambda d: d.year - years[0], expenses, incomes, now)
     table.update(title='Financials by Year', column_noun='year')
     return table
@@ -1967,6 +1969,7 @@ def _breakdown_rows(totals):
         visible_length = max(segment_length - DONUT_GAP, 0) if len(sorted_items) > 1 else segment_length
         rows.append({
             'label': name,
+            'folded': index >= DONUT_MAX_SLICES,  # the made-up "Other", not a real name
             'amount': amount,
             'pct_of_total': pct,
             'bar_pct': (amount / max_value * 100) if max_value else 0,
